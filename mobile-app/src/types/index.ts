@@ -1,30 +1,7 @@
-export type RouteMode = 'loop' | 'destination';
-export type Difficulty = 'easy' | 'normal' | 'hard';
-export type TargetDistance = 1 | 3 | 5 | 10 | 'free';
-
 export interface Coordinate {
   latitude: number; // 위도(남북)
   longitude: number; // 경도(동서)
 }
-
-export interface RouteStep {
-  instruction: string; // 이동 지시사항
-  distanceFromStartM: number; // 시작점으로부터의 거리(m)
-  streetName?: string; // 도로 이름
-  coordinates: Coordinate[];
-  modifier?: string; // left, right, straight, u-turn, etc.
-}
-
-export interface RunRoute {
-  coordinates: Coordinate[];
-  distanceKm: number;
-  steps: RouteStep[];
-  streetNames: string[];
-  waypoints: Coordinate[];
-  distanceWarning?: { targetKm: number; actualKm: number };
-}
-
-export type RouteStatus = 'idle' | 'loading' | 'success' | 'error';
 
 // 완주한 런 기록
 export interface RunRecord {

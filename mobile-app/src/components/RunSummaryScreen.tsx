@@ -3,7 +3,7 @@ import { Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View 
 import { useNavigation } from '@react-navigation/native';
 import MapboxGL from '@rnmapbox/maps';
 import { MAPBOX_TOKEN, COLOR_NEW, COLOR_OVERLAP, COLOR_OUTSIDE } from '../constants';
-import { Area, Badge, Coordinate, RunRecord, RunRoute } from '../types';
+import { Area, Badge, Coordinate, RunRecord } from '../types';
 import { saveRunRecord } from '../services/storage';
 import { clearPendingRun } from '../services/bgTracking';
 import { getNewlyEarnedBadges } from '../services/badges';
@@ -18,10 +18,9 @@ MapboxGL.setAccessToken(MAPBOX_TOKEN);
 interface Props {
   coveredKm: number;
   elapsedSeconds: number;
-  route: RunRoute;
   onHome: () => void;
   activeArea?: Area | null;
-  gpsTrace?: Coordinate[];
+  gpsTrace: Coordinate[];
   liveColoredIds?: Set<string>;
 }
 
@@ -59,7 +58,7 @@ function getBoundingBox(coordinates: Coordinate[]) {
   return { ne, sw };
 }
 
-export function RunSummaryScreen({ coveredKm, elapsedSeconds, route, onHome, activeArea, gpsTrace, liveColoredIds }: Props) {
+export function RunSummaryScreen({ coveredKm, elapsedSeconds, onHome, activeArea, gpsTrace, liveColoredIds }: Props) {
   const runNameRef = useRef(defaultRunName());
   const navigation = useNavigation();
   const [newBadges, setNewBadges] = useState<Badge[]>([]);
@@ -71,7 +70,7 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, route, onHome, act
   const [savedColoredIds, setSavedColoredIds] = useState<string[]>([])
   const [showShareCard, setShowShareCard] = useState(false);
 
-  const bounds = getBoundingBox(route.coordinates);
+  const bounds = getBoundingBox(gpsTrace);
 
   function toLineFeature(coords: import('../types').Coordinate[]): GeoJSON.Feature<GeoJSON.LineString> | null {
     if (coords.length < 2) return null;
@@ -85,7 +84,7 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, route, onHome, act
   const routeClassification = useMemo(() => {
     if (!activeArea) return null;
     const preRunExplored = activeArea.segments.filter(s => activeArea.coloredSegmentIds.includes(s.id));
-    return classifyRouteCoordinates(route.coordinates, preRunExplored, activeArea.center, activeArea.radiusKm);
+    return classifyRouteCoordinates(gpsTrace, preRunExplored, activeArea.center, activeArea.radiusKm);
   }, []);
 
   const overlapGeoJSON = routeClassification && routeClassification.overlapLines.length > 0
@@ -97,7 +96,7 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, route, onHome, act
   const outsideGeoJSON = routeClassification && routeClassification.outsideLines.length > 0
     ? { type: 'FeatureCollection' as const, features: routeClassification.outsideLines.map(toLineFeature).filter((f): f is GeoJSON.Feature<GeoJSON.LineString> => f !== null) }
     : null;
-  const plainRouteGeoJSON = !routeClassification && route.coordinates.length >= 2 ? toLineFeature(route.coordinates) : null;
+  const plainRouteGeoJSON = !routeClassification && gpsTrace.length >= 2 ? toLineFeature(gpsTrace) : null;
 
   function triggerConquestAnimation(pct: number) {
     setConquestPct(pct);
@@ -119,7 +118,7 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, route, onHome, act
   }
 
   async function saveRun() {
-    const trace = gpsTrace && gpsTrace.length >= 2 ? gpsTrace : null;
+    const trace = gpsTrace.length >= 2 ? gpsTrace : null;
 
     const record: RunRecord = {
       id: String(Date.now()),
@@ -127,7 +126,7 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, route, onHome, act
       date: new Date().toISOString(),
       distanceKm: coveredKm,
       elapsedSeconds,
-      routeCoordinates: route.coordinates,
+      routeCoordinates: gpsTrace,
       newStreets: [],
       areaId: activeArea?.id,
     };

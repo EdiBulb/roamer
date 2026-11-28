@@ -395,18 +395,10 @@ export function RunScreen() {
   }
 
   if (isFinished && gpsTrace.length >= 1) {
-    const runRoute = {
-      coordinates: gpsTrace,
-      distanceKm: coveredKm,
-      steps: [],
-      streetNames: [],
-      waypoints: [],
-    };
     return (
       <RunSummaryScreen
         coveredKm={coveredKm}
         elapsedSeconds={elapsedSeconds}
-        route={runRoute}
         onHome={handleHome}
         activeArea={activeArea}
         gpsTrace={gpsTrace}
@@ -439,22 +431,15 @@ export function RunScreen() {
         {displayLocation && (
           <MapDisplay
             location={displayLocation}
-            route={null}
             isRunning={isRunning}
             bearing={bearing}
-            destinationPickerActive={false}
-            destination={null}
-            onMapPress={() => {}}
             followMode={followMode}
             onUserDrag={() => setFollowMode('free')}
             onFollowModeChange={setFollowMode}
-            nextWaypointIndex={0}
-            isMyWayMode={false}
             historyRoutes={historyRoutes}
             areas={areas}
             activeAreaId={activeArea?.id ?? null}
             liveColoredIds={liveColoredIds}
-            routeClassification={undefined}
             legendBottom={CARD_COLLAPSED_VISIBLE + 16}
             hideLocation={privacyHideLocation}
             hideMapLabels={privacyHideLabels}
