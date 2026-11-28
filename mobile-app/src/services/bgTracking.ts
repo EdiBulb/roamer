@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import { Area, Coordinate } from '../types';
+import { loadAreaFromDisk } from './areaStorage';
 
 export const LOCATION_TASK = 'roamer-location-task';
 
@@ -9,7 +10,7 @@ export const LOCATION_TASK = 'roamer-location-task';
 // Both contexts live in separate JS environments when backgrounded,
 // so AsyncStorage is the only safe cross-context communication channel.
 const K = {
-  area:       '@roamer/bg_area',
+  areaId:     '@roamer/bg_area_id',
   zoneHits:   '@roamer/bg_zone_hits',
   coloredIds: '@roamer/bg_colored_ids',
   gpsTrace:   '@roamer/bg_gps_trace',
@@ -39,16 +40,26 @@ function haversineKm(a: Coordinate, b: Coordinate): number {
 // Both must be true before a segment is colored.
 type ZoneHit = { f: boolean; b: boolean };
 
+// The area being run in, loaded from its file once per run instead of being copied
+// into AsyncStorage and re-parsed on every GPS update.
+let runArea: Area | null = null;
+
+async function getRunArea(areaId: string | null): Promise<Area | null> {
+  if (!areaId) return null;
+  if (runArea?.id !== areaId) runArea = await loadAreaFromDisk(areaId);
+  return runArea;
+}
+
 export async function processLocationUpdate(coord: Coordinate): Promise<void> {
   const results = await AsyncStorage.multiGet([
-    K.area, K.zoneHits, K.coloredIds, K.gpsTrace,
+    K.areaId, K.zoneHits, K.coloredIds, K.gpsTrace,
     K.coveredM, K.lastCoord, K.isPaused,
   ]);
   const get = (key: string) => results.find(([k]) => k === key)?.[1] ?? null;
 
   if (get(K.isPaused) === 'true') return;
 
-  const area: Area | null = get(K.area) ? JSON.parse(get(K.area)!) : null;
+  const area = await getRunArea(get(K.areaId));
   const zoneHits: Record<string, ZoneHit> = get(K.zoneHits) ? JSON.parse(get(K.zoneHits)!) : {};
   const coloredSet = new Set<string>(get(K.coloredIds) ? JSON.parse(get(K.coloredIds)!) : []);
   const gpsTrace: Coordinate[] = get(K.gpsTrace) ? JSON.parse(get(K.gpsTrace)!) : [];
@@ -127,8 +138,9 @@ TaskManager.defineTask(LOCATION_TASK, async ({ data, error }: TaskManager.TaskMa
 // area is null when the user runs without an Area — the run is still tracked (trace, distance),
 // there are just no segments to color.
 export async function startBackgroundTracking(area: Area | null, firstCoord: Coordinate): Promise<boolean> {
+  runArea = area;
   await AsyncStorage.multiSet([
-    [K.area,       JSON.stringify(area)],
+    [K.areaId,     area?.id ?? ''],
     [K.zoneHits,   '{}'],
     [K.coloredIds, '[]'],
     [K.gpsTrace,   JSON.stringify([firstCoord])],

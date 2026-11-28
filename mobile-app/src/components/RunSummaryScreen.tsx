@@ -129,7 +129,6 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, route, onHome, act
       elapsedSeconds,
       routeCoordinates: route.coordinates,
       newStreets: [],
-      gpsTrace: trace ?? undefined,
       areaId: activeArea?.id,
     };
 

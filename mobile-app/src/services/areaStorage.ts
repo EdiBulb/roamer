@@ -1,7 +1,7 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Area, Coordinate } from '../types';
+import { Area, Coordinate, RunRecord } from '../types';
 import { loadRunHistory, patchRunRecord } from './storage';
 import { fetchSegmentsInPolygon, matchTraceToSegments } from './overpassApi';
+import { dataDir, deleteJsonFile, readAllJsonFiles, readJsonFile, writeJsonFile } from './fileStore';
 
 function haversineKm(a: Coordinate, b: Coordinate): number {
   const R = 6371;
@@ -50,6 +50,12 @@ export function areAreasAdjacent(a: Area, b: Area, thresholdKm = 0.3): boolean {
   return false;
 }
 
+// The recorded GPS path of a run. It is stored once, as routeCoordinates; gpsTrace is
+// only present on records written by older versions.
+function runTrace(run: RunRecord): Coordinate[] {
+  return run.gpsTrace ?? run.routeCoordinates ?? [];
+}
+
 export async function mergeAreas(areaA: Area, areaB: Area, newName: string): Promise<Area> {
   const allVertices = [...(areaA.polygon ?? [areaA.center]), ...(areaB.polygon ?? [areaB.center])];
   const hullPolygon = convexHull(allVertices);
@@ -61,8 +67,9 @@ export async function mergeAreas(areaA: Area, areaB: Area, newName: string): Pro
 
   const newColoredIds = new Set<string>();
   for (const run of relevantRuns) {
-    if (run.gpsTrace && run.gpsTrace.length >= 2) {
-      matchTraceToSegments(run.gpsTrace, newSegments).forEach(id => newColoredIds.add(id));
+    const trace = runTrace(run);
+    if (trace.length >= 2) {
+      matchTraceToSegments(trace, newSegments).forEach(id => newColoredIds.add(id));
     }
   }
 
@@ -84,9 +91,8 @@ export async function mergeAreas(areaA: Area, areaB: Area, newName: string): Pro
   };
 
   for (const run of relevantRuns) {
-    const runColored = run.gpsTrace && run.gpsTrace.length >= 2
-      ? matchTraceToSegments(run.gpsTrace, newSegments)
-      : [];
+    const trace = runTrace(run);
+    const runColored = trace.length >= 2 ? matchTraceToSegments(trace, newSegments) : [];
     await patchRunRecord(run.id, { areaId: newArea.id, coloredSegmentIds: runColored });
   }
 
@@ -97,50 +103,67 @@ export async function mergeAreas(areaA: Area, areaB: Area, newName: string): Pro
   return newArea;
 }
 
-const AREAS_KEY = '@roamer/areas';
+// One JSON file per area: <documents>/areas/<id>.json
+const areasDir = () => dataDir('areas');
+const fileName = (id: string) => `${id}.json`;
+
+// In-memory copy, newest first. Every write goes through this module, so the cache
+// stays in sync and screens don't re-read every file each time they gain focus.
+let cache: Area[] | null = null;
 
 export async function loadAreas(): Promise<Area[]> {
-  const raw = await AsyncStorage.getItem(AREAS_KEY);
-  if (!raw) return [];
-  return JSON.parse(raw) as Area[];
+  if (!cache) {
+    const areas = await readAllJsonFiles<Area>(areasDir());
+    areas.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    cache = areas;
+  }
+  return [...cache];
+}
+
+// Reads a single area straight from disk. Used by the background location task, which
+// can run in its own JS context and does not share this module's cache.
+export async function loadAreaFromDisk(id: string): Promise<Area | null> {
+  return readJsonFile<Area>(areasDir(), fileName(id));
 }
 
 export async function saveArea(area: Area): Promise<void> {
   const existing = await loadAreas();
-  const updated = [area, ...existing.filter((a) => a.id !== area.id)];
-  await AsyncStorage.setItem(AREAS_KEY, JSON.stringify(updated));
+  writeJsonFile(areasDir(), fileName(area.id), area);
+  cache = [area, ...existing.filter((a) => a.id !== area.id)];
+}
+
+async function updateArea(id: string, change: (area: Area) => Area): Promise<void> {
+  const existing = await loadAreas();
+  const current = existing.find((a) => a.id === id);
+  if (!current) return;
+  const updated = change(current);
+  writeJsonFile(areasDir(), fileName(id), updated);
+  cache = existing.map((a) => (a.id === id ? updated : a));
 }
 
 export async function updateAreaColoredSegments(
   areaId: string,
   newColoredIds: string[],
 ): Promise<void> {
-  const existing = await loadAreas();
-  const updated = existing.map((a) => {
-    if (a.id !== areaId) return a;
-    const merged = Array.from(new Set([...a.coloredSegmentIds, ...newColoredIds]));
-    return { ...a, coloredSegmentIds: merged };
-  });
-  await AsyncStorage.setItem(AREAS_KEY, JSON.stringify(updated));
+  await updateArea(areaId, (a) => ({
+    ...a,
+    coloredSegmentIds: Array.from(new Set([...a.coloredSegmentIds, ...newColoredIds])),
+  }));
 }
 
 export async function renameArea(id: string, newName: string): Promise<void> {
-  const existing = await loadAreas();
-  const updated = existing.map((a) => a.id === id ? { ...a, name: newName } : a);
-  await AsyncStorage.setItem(AREAS_KEY, JSON.stringify(updated));
+  await updateArea(id, (a) => ({ ...a, name: newName }));
 }
 
 export async function deleteArea(id: string): Promise<void> {
   const existing = await loadAreas();
-  await AsyncStorage.setItem(AREAS_KEY, JSON.stringify(existing.filter((a) => a.id !== id)));
+  deleteJsonFile(areasDir(), fileName(id));
+  cache = existing.filter((a) => a.id !== id);
 }
 
 export async function setAreaConquered(areaId: string): Promise<void> {
-  const existing = await loadAreas();
-  const updated = existing.map((a) => a.id === areaId ? { ...a, conquered: true } : a);
-  await AsyncStorage.setItem(AREAS_KEY, JSON.stringify(updated));
+  await updateArea(areaId, (a) => ({ ...a, conquered: true }));
 }
-
 
 export async function getTotalColoredSegmentCount(): Promise<number> {
   const areas = await loadAreas();
@@ -154,18 +177,10 @@ export async function getTotalColoredSegmentCount(): Promise<number> {
 }
 
 export async function recalculateAreaColoredSegments(areaId: string): Promise<void> {
-  const [allAreas, allHistory] = await Promise.all([loadAreas(), loadRunHistory()]);
-  const area = allAreas.find((a) => a.id === areaId);
-  if (!area) return;
-
-  const areaRuns = allHistory.filter((r) => r.areaId === areaId);
+  const allHistory = await loadRunHistory();
   const allColoredIds = new Set<string>();
-  for (const run of areaRuns) {
+  for (const run of allHistory.filter((r) => r.areaId === areaId)) {
     (run.coloredSegmentIds ?? []).forEach((id) => allColoredIds.add(id));
   }
-
-  const updated = allAreas.map((a) =>
-    a.id === areaId ? { ...a, coloredSegmentIds: Array.from(allColoredIds) } : a,
-  );
-  await AsyncStorage.setItem(AREAS_KEY, JSON.stringify(updated));
+  await updateArea(areaId, (a) => ({ ...a, coloredSegmentIds: Array.from(allColoredIds) }));
 }

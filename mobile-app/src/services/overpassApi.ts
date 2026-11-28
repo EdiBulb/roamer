@@ -1,9 +1,12 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Coordinate, RoadSegment } from '../types';
+import { dataDir, readJsonFile, writeJsonFile } from './fileStore';
 
 // ── Segment cache ─────────────────────────────────────────────────────────────
-const CACHE_PREFIX = '@roamer/segs_v1_';
+// Kept as files in the OS cache directory (not AsyncStorage) — street data for one
+// bounding box can be several hundred KB.
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const cacheDir = () => dataDir('segments', 'cache');
+const cacheFile = (key: string) => `segs_v1_${key}.json`;
 
 function bboxCacheKey(south: number, west: number, north: number, east: number): string {
   // Round to 2 decimal places (~1 km grid) so nearby areas share the cache
@@ -13,18 +16,17 @@ function bboxCacheKey(south: number, west: number, north: number, east: number):
 
 async function readCache(key: string): Promise<RoadSegment[] | null> {
   try {
-    const raw = await AsyncStorage.getItem(CACHE_PREFIX + key);
-    if (!raw) return null;
-    const { segments, fetchedAt } = JSON.parse(raw);
-    if (Date.now() - fetchedAt > CACHE_TTL_MS) return null;
+    const cached = await readJsonFile<{ segments: RoadSegment[]; fetchedAt: number }>(cacheDir(), cacheFile(key));
+    if (!cached) return null;
+    if (Date.now() - cached.fetchedAt > CACHE_TTL_MS) return null;
     console.log('[Overpass] cache hit:', key);
-    return segments as RoadSegment[];
+    return cached.segments;
   } catch { return null; }
 }
 
 async function writeCache(key: string, segments: RoadSegment[]): Promise<void> {
   try {
-    await AsyncStorage.setItem(CACHE_PREFIX + key, JSON.stringify({ segments, fetchedAt: Date.now() }));
+    writeJsonFile(cacheDir(), cacheFile(key), { segments, fetchedAt: Date.now() });
   } catch {}
 }
 
