@@ -1,0 +1,43 @@
+# What EAS Build leaves out when it uploads the project.
+#
+# When this file exists, EAS does NOT read the .gitignore files at all. So the first block
+# below repeats them — if something is added to a .gitignore (above all anything secret),
+# add it here too.
+
+# ── Same as .gitignore and mobile-app/.gitignore ──────────────────────────────
+node_modules/
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+.kotlin/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.pem
+.metro-health-check*
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+.DS_Store
+Thumbs.db
+*.tsbuildinfo
+.env
+.env.*
+/android/
+/ios/
+/mobile-app/android/
+/mobile-app/ios/
+/mobile-app/__tests__/fixtures/gpslogs/
+
+# ── Not needed to build the app ───────────────────────────────────────────────
+/landing-page/
+/docs/
+/.github/
+/mobile-app/__tests__/
+/mobile-app/e2e/
+/mobile-app/scripts/
+/mobile-app/coverage/
