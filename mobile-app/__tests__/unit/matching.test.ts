@@ -6,6 +6,7 @@ import { newTrackerState, trackFix } from '../../src/services/runTracker';
 import { haversineM, polylineLengthM } from '../../src/utils/geo';
 import { CoverageMap, RoadSegment, TracePoint } from '../../src/types';
 import { at, run, seededRandom, street } from '../helpers/geoTestUtils';
+import { parseOverpassWays } from '../../src/services/overpassApi';
 
 // A small neighbourhood:
 //   main      200 m east–west street, described by just its two ends (as long straight streets are in OSM)
@@ -279,5 +280,61 @@ describe('speed (the app must stay responsive during and after a run)', () => {
     const started = Date.now();
     longRoute.slice(0, 1000).forEach((coord, i) => trackFix(state, { coord, timeMs: i * 3000, accuracyM: 4 }, area));
     expect((Date.now() - started) / 1000).toBeLessThan(5);
+  });
+});
+
+describe('divided roads', () => {
+  // A road with a median: two one-way lines 16 m apart, running in opposite directions.
+  const north: RoadSegment = { ...street('north', [0, 8], [300, 8]), name: 'Grand Avenue', oneway: true };
+  const south: RoadSegment = { ...street('south', [300, -8], [0, -8]), name: 'Grand Avenue', oneway: true };
+  const lane: RoadSegment = { ...street('lane', [150, 60], [150, 300]), name: 'Side Lane', oneway: true };
+
+  it('paints both halves when the runner follows one footpath', () => {
+    const streets = prepareStreets([north, south, lane], REF_LAT);
+    // On the northern footpath, 6 m beyond the northern line — 22 m from the southern one.
+    const coverage = coverTrace(streets, run([[0, 14], [300, 14]]));
+    expect(coverage.north).toHaveLength(31);
+    expect(coverage.south.length).toBeGreaterThanOrEqual(29);
+    expect(completeStreetIds(streets, coverage).sort()).toEqual(['north', 'south']);
+    expect(coverage.lane).toBeUndefined();
+  });
+
+  it('paints only the part that was run, on both halves', () => {
+    const streets = prepareStreets([north, south], REF_LAT);
+    const coverage = coverTrace(streets, run([[0, 14], [100, 14]]));
+    expect(coverage.north.length).toBeGreaterThanOrEqual(10);
+    expect(coverage.north.length).toBeLessThanOrEqual(13);
+    expect(coverage.south.length).toBeGreaterThanOrEqual(10);
+    expect(coverage.south.length).toBeLessThanOrEqual(13);
+  });
+
+  it('does not link two-way streets, streets with different names, or streets far apart', () => {
+    const twoWay: RoadSegment = { ...street('a', [300, -8], [0, -8]), name: 'Grand Avenue' };
+    const otherName: RoadSegment = { ...street('b', [300, -8], [0, -8]), name: 'Other Street', oneway: true };
+    const farAway: RoadSegment = { ...street('c', [300, -60], [0, -60]), name: 'Grand Avenue', oneway: true };
+    for (const other of [twoWay, otherName, farAway]) {
+      const streets = prepareStreets([north, other], REF_LAT);
+      // 16 m beyond the northern line: close enough to paint it, too far from the other one.
+      const coverage = coverTrace(streets, run([[0, 24], [300, 24]]));
+      expect(coverage.north).toHaveLength(31);
+      expect(coverage[other.id]).toBeUndefined();
+    }
+  });
+
+  it('does not link one-way streets that meet end to end', () => {
+    const first: RoadSegment = { ...street('first', [0, 0], [150, 0]), name: 'Grand Avenue', oneway: true };
+    const second: RoadSegment = { ...street('second', [300, 0], [150, 0]), name: 'Grand Avenue', oneway: true };
+    const streets = prepareStreets([first, second], REF_LAT);
+    const coverage = coverTrace(streets, run([[0, 5], [120, 5]]));
+    expect(coverage.second).toBeUndefined();
+  });
+
+  it('reads the one-way tag from the map data, but not for roundabouts', () => {
+    const way = (id: number, tags: Record<string, string>) => ({
+      type: 'way', id, tags: { highway: 'primary', name: 'Grand Avenue', ...tags },
+      geometry: [{ lat: -36.85, lon: 174.76 }, { lat: -36.851, lon: 174.76 }],
+    });
+    const parsed = parseOverpassWays([way(1, { oneway: 'yes' }), way(2, {}), way(3, { oneway: 'no' }), way(4, { oneway: 'yes', junction: 'roundabout' })]);
+    expect(parsed.map((s) => !!s.oneway)).toEqual([true, false, false, false]);
   });
 });

@@ -7,7 +7,7 @@ import { RunRecord } from '../../src/types';
 import { run } from '../helpers/geoTestUtils';
 
 describe('SettingsModal', () => {
-  const settings = { voiceEnabled: true, units: 'km' as const };
+  const settings = { voiceEnabled: true, units: 'km' as const, autoPause: true };
 
   it('changes units', async () => {
     const onUpdate = jest.fn();
@@ -21,6 +21,13 @@ describe('SettingsModal', () => {
     await render(<SettingsModal visible settings={settings} onUpdate={onUpdate} onClose={jest.fn()} />);
     await fireEvent(screen.getByTestId('voice-alerts-switch'), 'valueChange', false);
     expect(onUpdate).toHaveBeenCalledWith({ voiceEnabled: false });
+  });
+
+  it('turns auto-pause on and off', async () => {
+    const onUpdate = jest.fn();
+    await render(<SettingsModal visible settings={settings} onUpdate={onUpdate} onClose={jest.fn()} />);
+    await fireEvent(screen.getByTestId('auto-pause-switch'), 'valueChange', false);
+    expect(onUpdate).toHaveBeenCalledWith({ autoPause: false });
   });
 
   it('no longer shows settings left over from the old turn-by-turn navigation', async () => {
@@ -56,18 +63,19 @@ describe('settings shared between screens', () => {
   });
 
   it('is still there after the app restarts', async () => {
-    await act(async () => { updateSettings({ units: 'miles', voiceEnabled: false }); });
+    await act(async () => { updateSettings({ units: 'miles', voiceEnabled: false, autoPause: false }); });
     resetSettingsForTests();
     const { result } = await renderHook(() => useSettings());
     await act(async () => {});
-    expect(result.current.settings).toEqual({ units: 'miles', voiceEnabled: false });
+    expect(result.current.settings).toEqual({ units: 'miles', voiceEnabled: false, autoPause: false });
   });
 
   it('ignores fields saved by older versions of the app', async () => {
     await AsyncStorage.setItem('app_settings', JSON.stringify({ voiceEnabled: false, voiceFrequency: 'chatty', announceDistanceM: 100, units: 'miles' }));
     const { result } = await renderHook(() => useSettings());
     await act(async () => {});
-    expect(result.current.settings).toEqual({ voiceEnabled: false, units: 'miles' });
+    // Auto-pause did not exist then: it takes its default (on).
+    expect(result.current.settings).toEqual({ voiceEnabled: false, units: 'miles', autoPause: true });
   });
 
   it('falls back to the defaults when the stored settings are unreadable', async () => {

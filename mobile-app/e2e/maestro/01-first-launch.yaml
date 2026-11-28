@@ -27,12 +27,7 @@ name: First launch - onboarding and empty states
 - assertVisible: "Track your journey"
 - tapOn: "Start Exploring.*"
 
-# Empty history offers a way forward.
-- assertVisible: "No runs yet"
-- tapOn:
-    id: "empty-start-button"
-
-# Journey with no areas explains what to do first.
+# The app opens on Journey. With no areas it explains what to do first.
 - extendedWaitUntil:
     visible:
       id: "start-run-button"
@@ -42,11 +37,22 @@ name: First launch - onboarding and empty states
 - assertVisible:
     id: "create-first-area-button"
 
+# Empty history says what the tab is and offers a way forward.
+- tapOn:
+    id: "tab-discoveries"
+- assertVisible: "Your runs"
+- assertVisible: "No runs yet"
+- tapOn:
+    id: "empty-start-button"
+- assertVisible:
+    id: "start-run-button"
+
 # Trail works with no data.
 - tapOn:
     id: "tab-trail"
-- assertVisible: "Your running habit"
+- assertVisible: "Your progress.*"
 - assertNotVisible: "CURRENT STREAK"
+- assertNotVisible: "WEEKS IN A ROW"
 
 # Onboarding is shown only once.
 - stopApp

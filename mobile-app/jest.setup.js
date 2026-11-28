@@ -6,6 +6,9 @@ jest.mock('@react-native-async-storage/async-storage', () => require('./__tests_
 // An in-memory file system, so the storage code can run without a device.
 jest.mock('expo-file-system', () => require('./__tests__/helpers/fakeFileSystem'));
 
+// Spoken announcements: tests look at what would have been said.
+jest.mock('expo-speech', () => ({ speak: jest.fn(), stop: jest.fn() }));
+
 jest.mock('expo-task-manager', () => ({
   defineTask: jest.fn(),
 }));

@@ -15,11 +15,6 @@ name: Recover a run after the app is killed
     id: "start-run-button"
 - runFlow:
     when:
-      visible: "Track with the screen off"
-    commands:
-      - tapOn: "Not now"
-- runFlow:
-    when:
       visible: "For best tracking"
     commands:
       - tapOn: "Got it"

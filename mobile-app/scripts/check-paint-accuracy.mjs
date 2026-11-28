@@ -9,6 +9,7 @@
 import { APP_ID, adb, adbBytes, parseArgs, requireDevice } from './lib/adb.mjs';
 
 const NEAR_M = 30;            // "near the route" — matching tolerance plus half the gap between fixes
+const TWIN_EXTRA_M = 40;      // the far half of a divided road is painted from the near one (TWIN_MAX_M in matching.ts)
 const MAX_STRAY_SHARE = 0.1;  // at most 10% of the painted length may be away from the route
 const SAMPLE_SPACING_M = 10;  // must match SAMPLE_SPACING_M in src/services/matching.ts
 
@@ -119,11 +120,12 @@ function checkRun(file) {
     if (!seg || hits.length === 0) continue;
     streets++;
     const samples = sampleLine(seg.coordinates.map(project));
+    const near = seg.oneway && seg.name ? NEAR_M + TWIN_EXTRA_M : NEAR_M;
     let strayHere = 0;
     for (const i of hits) {
       if (!samples[i]) continue;
       painted++;
-      if (distToRoute(samples[i]) > NEAR_M) { stray++; strayHere++; }
+      if (distToRoute(samples[i]) > near) { stray++; strayHere++; }
     }
     if (strayHere >= 3) offenders.push({ name: seg.name ?? id, metres: strayHere * SAMPLE_SPACING_M });
   }

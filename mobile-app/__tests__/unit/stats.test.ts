@@ -1,5 +1,5 @@
 import { areaPercent, areaProgress, currentStreak, formatPercent, isConquered, localDateKey, planRunPaint } from '../../src/utils/stats';
-import { BADGES, getEarnedBadges, getNewlyEarnedBadges, getNextBadge } from '../../src/services/badges';
+import { BADGES, badgeDescription, getEarnedBadges, getNewlyEarnedBadges, getNextBadge, totalPaintedKm } from '../../src/services/badges';
 import { coverTrace, streetsOfArea } from '../../src/services/matching';
 import { Area } from '../../src/types';
 import { at, run, street } from '../helpers/geoTestUtils';
@@ -168,24 +168,46 @@ describe('currentStreak', () => {
 
 describe('badges', () => {
   it('are listed from easiest to hardest', () => {
-    const thresholds = BADGES.map((b) => b.requiredStreets);
+    const thresholds = BADGES.map((b) => b.requiredKm);
     expect(thresholds).toEqual([...thresholds].sort((a, b) => a - b));
   });
 
-  it('are earned at their threshold', () => {
+  it('are earned by kilometres of street painted, at their threshold', () => {
     expect(getEarnedBadges(0)).toHaveLength(0);
+    expect(getEarnedBadges(0.99)).toHaveLength(0);
     expect(getEarnedBadges(1).map((b) => b.id)).toEqual(['first_step']);
-    expect(getEarnedBadges(100).map((b) => b.id)).toContain('city_roamer');
+    expect(getEarnedBadges(75).map((b) => b.id)).toContain('city_roamer');
+  });
+
+  it('are not handed out by a couple of short runs', () => {
+    // Two 3 km runs on new streets: one badge, not four of the six.
+    expect(getEarnedBadges(totalPaintedKm([{ paintedM: 3000 }, { paintedM: 3000 }]))).toHaveLength(1);
+  });
+
+  it('add up the painted length of the saved runs, counting older runs without one as 0', () => {
+    expect(totalPaintedKm([])).toBe(0);
+    expect(totalPaintedKm([{ paintedM: 626 }, {}, { paintedM: 374 }])).toBe(1);
   });
 
   it('reports only the badges a run newly unlocked', () => {
-    expect(getNewlyEarnedBadges(0, 59).map((b) => b.id)).toEqual(['first_step', 'explorer', 'wanderer']);
-    expect(getNewlyEarnedBadges(59, 105).map((b) => b.id)).toEqual(['city_roamer']);
-    expect(getNewlyEarnedBadges(105, 110)).toEqual([]);
+    expect(getNewlyEarnedBadges(0, 31).map((b) => b.id)).toEqual(['first_step', 'trailblazer', 'wayfinder']);
+    expect(getNewlyEarnedBadges(31, 80).map((b) => b.id)).toEqual(['city_roamer']);
+    expect(getNewlyEarnedBadges(80, 90)).toEqual([]);
   });
 
   it('knows the next badge to aim for', () => {
-    expect(getNextBadge(105)?.id).toBe('urban_nomad');
+    expect(getNextBadge(80)?.id).toBe('urban_nomad');
     expect(getNextBadge(5000)).toBeNull();
+  });
+
+  it('describes its goal in the units the app is set to', () => {
+    expect(badgeDescription(BADGES[0], 'km')).toBe('Painted your first 1 km of street');
+    expect(badgeDescription(BADGES[1], 'km')).toBe('Painted 10 km of street in total');
+    expect(badgeDescription(BADGES[1], 'miles')).toBe('Painted 6.2 mi of street in total');
+  });
+
+  it('do not reuse the names of the area levels', () => {
+    const levelNames = ['Wanderer', 'Scout', 'Explorer', 'Pathfinder', 'Cartographer', 'Master Explorer'];
+    for (const badge of BADGES) for (const level of levelNames) expect(badge.name).not.toContain(level);
   });
 });

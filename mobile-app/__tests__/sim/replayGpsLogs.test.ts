@@ -37,7 +37,7 @@ afterAll(() => {
   process.stdout.write([
     '',
     'Recorded GPS logs replayed through the current tracker',
-    'run                     fixes  used   held  inaccurate  jumps   distance   by speed   saved as   painted',
+    'run                     fixes  used   held  inaccurate  jumps   distance   by speed   saved as   painted    time   standing   fixes with a speed',
     ...lines,
     '',
   ].join('\n') + '\n');
@@ -61,11 +61,19 @@ if (files.length === 0) {
 
     const painted = area ? planRunPaint({ ...area, coloredSegmentIds: [], coverage: {} }, state.coverage).paintedM : null;
     const km = (m: number) => `${(m / 1000).toFixed(2)} km`;
+    // How long the log covers, how much of that the tracker counts as standing still, and how
+    // many fixes came with a speed reading (auto-pause leans on those when the phone has them).
+    const spanS = log.fixes.length > 1 ? log.fixes[log.fixes.length - 1][0] - log.fixes[0][0] : 0;
+    const stillMs = state.stillFrom != null && state.lastFixMs != null ? Math.max(0, state.lastFixMs - state.stillFrom) : 0;
+    const standingS = (state.stoppedMs + stillMs) / 1000;
+    const withSpeed = log.fixes.filter((f) => f[4] != null && f[4] > 0.1).length;
+    const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, '0')}`;
     lines.push(
       `${(run?.name ?? log.runId).slice(0, 22).padEnd(22)} ${String(log.fixes.length).padStart(6)} ${String(counts.accept + counts.restart).padStart(5)} ` +
       `${String(counts.hold).padStart(6)} ${String(counts['reject-accuracy']).padStart(11)} ${String(counts['reject-speed']).padStart(6)}   ` +
       `${km(state.distanceM).padStart(8)}   ${km(state.speedDistanceM).padStart(8)}   ${(run?.distanceKm != null ? km(run.distanceKm * 1000) : '—').padStart(8)}   ` +
-      `${painted == null ? '—' : `${Math.round(painted)} m`}`,
+      `${(painted == null ? '—' : `${Math.round(painted)} m`).padEnd(8)} ${clock(spanS).padStart(6)}   ${clock(standingS).padStart(8)}   ` +
+      `${withSpeed} of ${log.fixes.length}`,
     );
 
     // The log must make sense as a run: time moves forward and some of it was usable.

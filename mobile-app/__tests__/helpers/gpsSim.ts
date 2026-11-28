@@ -140,11 +140,19 @@ export function footpathPath(world: World, route: Route, sideM: number, wideSide
   return out.filter((p, i) => i === 0 || distXY(p, out[i - 1]) > 0.01);
 }
 
-// The runner's real position every `dt` seconds, moving along `path` at a steady speed.
-export function runAlong(path: XY[], speedMps: number, dt = 1): { t: number; p: XY }[] {
-  const out: { t: number; p: XY }[] = [];
+// Where the runner really is at time t, and how fast they are really moving (0 while standing).
+export interface TruePoint { t: number; p: XY; v?: number }
+
+// Waiting at the lights, tying a shoe: `perKm` stops per kilometre, each `minS`–`maxS` long.
+export interface Stops { rng: Rng; perKm: number; minS?: number; maxS?: number }
+
+// The runner's real position every `dt` seconds, moving along `path` at a steady speed —
+// and, when `stops` is given, standing still now and then.
+export function runAlong(path: XY[], speedMps: number, dt = 1, stops?: Stops): TruePoint[] {
+  const out: TruePoint[] = [];
   let t = 0;
   let carry = 0;
+  const stopChance = stops ? (stops.perKm * speedMps * dt) / 1000 : 0;
   for (let i = 0; i < path.length - 1; i++) {
     const a = path[i], b = path[i + 1];
     const len = distXY(a, b);
@@ -152,8 +160,16 @@ export function runAlong(path: XY[], speedMps: number, dt = 1): { t: number; p: 
     const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len;
     let d = carry;
     while (d < len) {
-      out.push({ t, p: { x: a.x + ux * d, y: a.y + uy * d } });
+      const p = { x: a.x + ux * d, y: a.y + uy * d };
+      out.push({ t, p, v: speedMps });
       t += dt;
+      if (stops && out.length > 5 && stops.rng.next() < stopChance) {
+        const seconds = (stops.minS ?? 15) + stops.rng.next() * ((stops.maxS ?? 60) - (stops.minS ?? 15));
+        for (let s = 0; s < seconds; s += dt) {
+          out.push({ t, p, v: 0 });
+          t += dt;
+        }
+      }
       d += speedMps * dt;
     }
     carry = d - len;
@@ -187,10 +203,10 @@ export const CONDITIONS: Record<string, GpsConditions> = {
 export interface SimFix extends Fix { speedMps: number }
 
 // What the phone reports for a runner at these true positions. Fixes are delivered the way
-// Android delivers them to the app: at most every 2 s, and only after moving 10 m.
+// the app asks Android for them: one a second, whether or not the runner has moved.
 export function gpsFixes(
-  truth: { t: number; p: XY }[], world: World, conditions: GpsConditions, rng: Rng, speedMps: number,
-  delivery: { everyM: number; everyS: number } = { everyM: 3, everyS: 1 },
+  truth: TruePoint[], world: World, conditions: GpsConditions, rng: Rng, speedMps: number,
+  delivery: { everyM: number; everyS: number } = { everyM: 0, everyS: 1 },
 ): SimFix[] {
   const fixes: SimFix[] = [];
   const decay = Math.exp(-1 / 40); // the offset wanders over ~40 s
@@ -203,7 +219,7 @@ export function gpsFixes(
   let lastDeliveredT = -Infinity;
   const startMs = 1_800_000_000_000;
 
-  for (const { t, p } of truth) {
+  for (const { t, p, v } of truth) {
     bx = bx * decay + rng.gauss() * kick;
     by = by * decay + rng.gauss() * kick;
     confidence = Math.min(1.6, Math.max(0.7, confidence + rng.gauss() * 0.03));
@@ -226,7 +242,7 @@ export function gpsFixes(
     lastDeliveredT = t;
     // The phone's speed reading comes from the satellites' Doppler shift, not from positions,
     // and stays accurate to a few tenths of a m/s even when positions are off.
-    fixes.push({ coord: world.unproject(reported), timeMs: startMs + t * 1000, accuracyM: accuracy, speedMps: Math.max(0, speedMps + rng.gauss() * 0.2) });
+    fixes.push({ coord: world.unproject(reported), timeMs: startMs + t * 1000, accuracyM: accuracy, speedMps: Math.max(0, (v ?? speedMps) + rng.gauss() * 0.2) });
   }
   return fixes;
 }
@@ -237,6 +253,8 @@ export interface RunResult {
   state: TrackerState;
   decisions: Record<FixDecision, number>;
   fixes: number;
+  // From the first fix to the last, in seconds.
+  spanS: number;
 }
 
 export function track(
@@ -246,7 +264,15 @@ export function track(
   const state = newTrackerState();
   const decisions: Record<FixDecision, number> = { accept: 0, hold: 0, 'reject-accuracy': 0, 'reject-speed': 0, restart: 0 };
   for (const fix of fixes) decisions[trackFix(state, fix, area, rules)]++;
-  return { state, decisions, fixes: fixes.length };
+  const spanS = fixes.length > 1 ? (fixes[fixes.length - 1].timeMs - fixes[0].timeMs) / 1000 : 0;
+  return { state, decisions, fixes: fixes.length, spanS };
+}
+
+// The run's moving time as the app would show it at the moment of the last fix.
+export function movingSeconds(result: RunResult): number {
+  const { state } = result;
+  const stillMs = state.stillFrom != null && state.lastFixMs != null ? Math.max(0, state.lastFixMs - state.stillFrom) : 0;
+  return result.spanS - (state.stoppedMs + stillMs) / 1000;
 }
 
 const count = (coverage: CoverageMap) => Object.values(coverage).reduce((n, hits) => n + hits.length, 0);
@@ -260,12 +286,14 @@ export interface Score {
   paintedOfRun: number;    // share of those that got painted
   wrongM: number;          // metres painted on streets the runner was not on
   wrongPerKm: number;
+  trueMovingS: number;     // how long the runner was really moving
+  movingTimeError: number; // (the app's moving time − true) / true
 }
 
 // Compares what the tracker painted with where the runner actually went.
 //   "really ran along": covered by the true path with a tight 12 m tolerance
 //   "not on":           not covered by the true path even with a generous 30 m tolerance
-export function score(result: RunResult, truth: { t: number; p: XY }[], world: World): Score {
+export function score(result: RunResult, truth: TruePoint[], world: World): Score {
   // The true path, densely sampled, as a trace.
   const dense: TracePoint[] = [];
   for (let i = 0; i < truth.length; i++) dense.push(world.unproject(truth[i].p));
@@ -291,6 +319,8 @@ export function score(result: RunResult, truth: { t: number; p: XY }[], world: W
   for (let i = 0; i < truth.length - 1; i++) trueM += distXY(truth[i].p, truth[i + 1].p);
   const trackedM = result.state.distanceM;
   const runSamples = count(ran);
+  let trueMovingS = 0;
+  for (let i = 0; i < truth.length - 1; i++) if ((truth[i].v ?? 1) > 0) trueMovingS += truth[i + 1].t - truth[i].t;
   return {
     trueM,
     trackedM,
@@ -300,6 +330,8 @@ export function score(result: RunResult, truth: { t: number; p: XY }[], world: W
     paintedOfRun: runSamples === 0 ? 1 : hit / runSamples,
     wrongM: wrong * 10,
     wrongPerKm: (wrong * 10) / (trueM / 1000),
+    trueMovingS,
+    movingTimeError: trueMovingS === 0 ? 0 : (movingSeconds(result) - trueMovingS) / trueMovingS,
   };
 }
 
@@ -312,6 +344,8 @@ export interface Summary {
   speedDistanceErrorAbs: number;
   wrongPerKm: number;        // mean
   fixesUsed: number;         // share of fixes accepted
+  movingTimeError: number;    // mean signed error of the moving time
+  movingTimeErrorAbs: number; // mean absolute error
 }
 
 export interface SimOptions {
@@ -319,6 +353,10 @@ export interface SimOptions {
   rules?: TrackingRules; delivery?: { everyM: number; everyS: number };
   // Match against this copy of the streets instead (same streets, different settings).
   matchWorld?: World;
+  // Stops per kilometre (waiting at the lights). None by default.
+  stopsPerKm?: number;
+  // The phone's fixes carry no speed reading.
+  withoutSpeed?: boolean;
 }
 
 export function simulate(world: World, conditions: GpsConditions, options: SimOptions): Summary {
@@ -328,8 +366,10 @@ export function simulate(world: World, conditions: GpsConditions, options: SimOp
     const rng = makeRng(options.seed + n * 7919);
     const speed = 2.6 + rng.next() * 1.4; // 2.6–4.0 m/s
     const route = randomRoute(world, rng, options.routeM);
-    const truth = runAlong(footpathPath(world, route, options.sideM ?? 5, options.wideSideM ?? 11), speed);
-    const fixes = gpsFixes(truth, world, conditions, rng, speed, options.delivery);
+    const stops = options.stopsPerKm ? { rng, perKm: options.stopsPerKm } : undefined;
+    const truth = runAlong(footpathPath(world, route, options.sideM ?? 5, options.wideSideM ?? 11), speed, 1, stops);
+    const reported = gpsFixes(truth, world, conditions, rng, speed, options.delivery);
+    const fixes: Fix[] = options.withoutSpeed ? reported.map((f) => ({ ...f, speedMps: undefined })) : reported;
     const matchWorld = options.matchWorld ?? world;
     const result = track(fixes, matchWorld, {}, options.rules);
     accepted += result.decisions.accept + result.decisions.restart;
@@ -347,5 +387,7 @@ export function simulate(world: World, conditions: GpsConditions, options: SimOp
     speedDistanceErrorAbs: mean((s) => Math.abs(s.speedDistanceError)),
     wrongPerKm: mean((s) => s.wrongPerKm),
     fixesUsed: total === 0 ? 0 : accepted / total,
+    movingTimeError: mean((s) => s.movingTimeError),
+    movingTimeErrorAbs: mean((s) => Math.abs(s.movingTimeError)),
   };
 }

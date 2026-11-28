@@ -82,13 +82,13 @@ describe('a normal run', () => {
     expect(state.isPaused).toBe(false);
   });
 
-  it('asks the phone for a position every second / 3 m, with a visible notification', async () => {
+  it('asks the phone for a position every second, moving or not, with a visible notification', async () => {
     await tracking.startBackgroundTracking(town, here(0, 0));
     expect(Location.startLocationUpdatesAsync).toHaveBeenCalledWith(
       tracking.LOCATION_TASK,
       expect.objectContaining({
         timeInterval: 1000,
-        distanceInterval: 3,
+        distanceInterval: 0,
         foregroundService: expect.objectContaining({ notificationTitle: expect.any(String) }),
       }),
     );
@@ -123,7 +123,8 @@ describe('a normal run', () => {
   it('handles fixes that arrive on top of each other without losing any', async () => {
     const route = run([[0, 0], [200, 0]]);
     await tracking.startBackgroundTracking(town, here(0, 0));
-    // All at once, not awaited one by one — as when the OS delivers a batch.
+    // All at once, not awaited one by one — as when the OS delivers a batch a minute late.
+    advance(63);
     await Promise.all(route.slice(1).map((p, i) => tracking.processLocationUpdate(p, { accuracy: 4, timestamp: T0 + (i + 1) * 3000 })));
     const state = await tracking.readBgState();
     expect(state.gpsTrace).toHaveLength(21);
@@ -242,7 +243,10 @@ describe('bad GPS', () => {
     for (let i = 0; i < 30; i++) await feed([at(Math.sin(i) * 4, Math.cos(i * 1.3) * 4)], 8);
     const state = await tracking.readBgState();
     expect(state.coveredKm).toBe(0);
-    expect(state.elapsedSeconds).toBe(90); // the clock keeps running
+    expect(state.totalSeconds).toBe(90);
+    // Auto-pause is on by default: standing still is not running time.
+    expect(state.elapsedSeconds).toBeLessThan(5);
+    expect(state.isStill).toBe(true);
   });
 
   it('accepts a new place after it keeps being reported, without counting the jump as distance', async () => {
@@ -439,4 +443,374 @@ describe('very long runs', () => {
     expect(state.gpsTrace[0]).toEqual(at(0, 0));
     expect(state.gpsTrace[state.gpsTrace.length - 1]).toEqual(at(45000, 0));
   }, 120000);
+});
+
+describe('standing still and the clock', () => {
+  // 30 s of running, 60 s standing at the lights, 30 s more running (one fix a second).
+  async function runWithAStop() {
+    for (let x = 3; x <= 90; x += 3) { advance(1); await tracking.processLocationUpdate(at(x, 0), { accuracy: 4, timestamp: nowMs }); }
+    for (let i = 0; i < 60; i++) { advance(1); await tracking.processLocationUpdate(at(90 + Math.sin(i) * 1.5, Math.cos(i * 1.3) * 1.5), { accuracy: 4, timestamp: nowMs }); }
+    for (let x = 93; x <= 180; x += 3) { advance(1); await tracking.processLocationUpdate(at(x, 0), { accuracy: 4, timestamp: nowMs }); }
+  }
+
+  it('leaves the wait out of the time when auto-pause is on', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0), { autoPause: true, voice: false, units: 'km' });
+    await runWithAStop();
+    const state = await tracking.readBgState();
+    expect(state.totalSeconds).toBe(120);
+    expect(state.elapsedSeconds).toBeGreaterThanOrEqual(57);
+    expect(state.elapsedSeconds).toBeLessThanOrEqual(66);
+    expect(state.coveredKm).toBeCloseTo(0.18, 2);
+    expect(state.isStill).toBe(false);
+  });
+
+  it('counts the wait when auto-pause is off', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0), { autoPause: false, voice: false, units: 'km' });
+    await runWithAStop();
+    const state = await tracking.readBgState();
+    expect(state.elapsedSeconds).toBe(120);
+    expect(state.totalSeconds).toBe(120);
+    expect(state.isStill).toBe(false);
+  });
+
+  it('says so while the runner is standing, and stops the clock there', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0), { autoPause: true, voice: false, units: 'km' });
+    for (let x = 3; x <= 60; x += 3) { advance(1); await tracking.processLocationUpdate(at(x, 0), { accuracy: 4, timestamp: nowMs }); }
+    for (let i = 0; i < 30; i++) { advance(1); await tracking.processLocationUpdate(at(60 + Math.sin(i), Math.cos(i)), { accuracy: 4, timestamp: nowMs }); }
+    const first = await tracking.readBgState();
+    expect(first.isStill).toBe(true);
+    expect(first.currentSpeedMps).toBeNull();
+    advance(20);
+    const later = await tracking.readBgState();
+    expect(later.elapsedSeconds).toBe(first.elapsedSeconds); // 20 more seconds of standing, same time
+    expect(later.totalSeconds).toBe(first.totalSeconds + 20);
+  });
+
+  it('keeps standing time and a manual pause apart', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0), { autoPause: true, voice: false, units: 'km' });
+    for (let x = 3; x <= 60; x += 3) { advance(1); await tracking.processLocationUpdate(at(x, 0), { accuracy: 4, timestamp: nowMs }); }
+    for (let i = 0; i < 30; i++) { advance(1); await tracking.processLocationUpdate(at(60 + Math.sin(i), Math.cos(i)), { accuracy: 4, timestamp: nowMs }); }
+    await tracking.pauseBackgroundTracking();
+    advance(100);
+    await tracking.resumeBackgroundTracking();
+    for (let x = 63; x <= 90; x += 3) { advance(1); await tracking.processLocationUpdate(at(x, 0), { accuracy: 4, timestamp: nowMs }); }
+    const state = await tracking.readBgState();
+    expect(state.totalSeconds).toBe(60);                 // 20 running + 30 standing + 10 running
+    expect(state.elapsedSeconds).toBeGreaterThanOrEqual(28);
+    expect(state.elapsedSeconds).toBeLessThanOrEqual(34);
+  });
+
+  it('remembers the standing time across an app restart', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0), { autoPause: true, voice: false, units: 'km' });
+    await runWithAStop();
+    const before = await tracking.readBgState();
+    restartApp();
+    const after = await tracking.readBgState();
+    expect(after.elapsedSeconds).toBe(before.elapsedSeconds);
+    expect(after.totalSeconds).toBe(before.totalSeconds);
+  });
+
+  it('follows a change of settings made during the run', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0), { autoPause: true, voice: false, units: 'km' });
+    await runWithAStop();
+    await tracking.setRunOptions({ autoPause: false, voice: false, units: 'km' });
+    expect((await tracking.readBgState()).elapsedSeconds).toBe(120);
+  });
+});
+
+describe('live readings for the running screen', () => {
+  it('reports the current speed', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    for (let x = 3; x <= 90; x += 3) { advance(1); await tracking.processLocationUpdate(at(x, 0), { accuracy: 4, timestamp: nowMs }); }
+    const state = await tracking.readBgState();
+    expect(state.currentSpeedMps!).toBeGreaterThan(2.7);
+    expect(state.currentSpeedMps!).toBeLessThan(3.3);
+  });
+
+  it('reports the GPS signal: good, vague, too vague to use, gone', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    advance(1); await tracking.processLocationUpdate(at(3, 0), { accuracy: 5, timestamp: nowMs });
+    expect((await tracking.readBgState()).gps).toBe('good');
+    advance(1); await tracking.processLocationUpdate(at(6, 0), { accuracy: 24, timestamp: nowMs });
+    expect((await tracking.readBgState()).gps).toBe('fair');
+    advance(1); await tracking.processLocationUpdate(at(9, 0), { accuracy: 70, timestamp: nowMs });
+    expect((await tracking.readBgState()).gps).toBe('weak');
+    advance(30);
+    expect((await tracking.readBgState()).gps).toBe('lost');
+  });
+
+  it('does not cry "no signal" just after starting or just after a pause', async () => {
+    await tracking.startBackgroundTracking(town, null);
+    advance(5);
+    expect((await tracking.readBgState()).gps).toBe('good');
+    await tracking.pauseBackgroundTracking();
+    advance(120);
+    expect((await tracking.readBgState()).gps).toBe('good');
+    await tracking.resumeBackgroundTracking();
+    advance(2);
+    expect((await tracking.readBgState()).gps).toBe('good');
+  });
+});
+
+describe('spoken announcements', () => {
+  const spoken = () => (require('expo-speech').speak as jest.Mock).mock.calls.map((c) => c[0] as string);
+  const longRoad = street('long', [0, 0], [2500, 0]);
+  const bigTown: Area = { ...town, id: 'big', segments: [longRoad], polygon: [at(-50, -150), at(1500, -150), at(1500, 150), at(-50, 150)] };
+
+  // Runs east at 3 m/s from x=0 to x=`toX`.
+  async function runEast(toX: number, fromX = 0) {
+    for (let x = fromX + 3; x <= toX; x += 3) { advance(1); await tracking.processLocationUpdate(at(x, 0), { accuracy: 4, timestamp: nowMs }); }
+  }
+
+  beforeEach(() => { (require('expo-speech').speak as jest.Mock).mockClear(); });
+
+  it('announces every kilometre with the time and pace', async () => {
+    await tracking.startBackgroundTracking(null, here(0, 0), { autoPause: true, voice: true, units: 'km' });
+    await runEast(996);
+    expect(spoken()).toEqual([]);
+    await runEast(1005, 996);
+    expect(spoken()).toHaveLength(1);
+    expect(spoken()[0]).toMatch(/^1 kilometre\. Time, 5 minutes 3\d seconds\. Average pace, 5 minutes 3\d seconds per kilometre\.$/);
+    await runEast(2010, 1005);
+    expect(spoken()).toHaveLength(2);
+    expect(spoken()[1]).toMatch(/^2 kilometres\./);
+  });
+
+  it('announces miles when the app is set to miles', async () => {
+    await tracking.startBackgroundTracking(null, here(0, 0), { autoPause: true, voice: true, units: 'miles' });
+    await runEast(1200);
+    expect(spoken()).toEqual([]);
+    await runEast(1620, 1200);
+    expect(spoken()).toHaveLength(1);
+    expect(spoken()[0]).toMatch(/^1 mile\./);
+  });
+
+  it('says when the runner leaves the area and when they come back', async () => {
+    await tracking.startBackgroundTracking(bigTown, here(0, 0), { autoPause: true, voice: true, units: 'km' });
+    const runWest = async (toX: number, fromX: number) => {
+      for (let x = fromX - 3; x >= toX; x -= 3) { advance(1); await tracking.processLocationUpdate(at(x, 0), { accuracy: 4, timestamp: nowMs }); }
+    };
+    await runEast(900);
+    expect(spoken()).toEqual([]);
+    await runEast(1515, 900);     // the area ends at x=1500; the first kilometre is announced on the way
+    expect(spoken()).toEqual([expect.stringMatching(/^1 kilometre/), "You've left your area"]);
+    // Straight back in, seconds later: not worth saying.
+    await runWest(1470, 1515);
+    expect(spoken()).toHaveLength(2);
+    // A minute on, out again — and this time long enough to be told about coming back.
+    await runWest(1350, 1470);
+    await runEast(1620, 1350);
+    const aboutTheArea = () => spoken().filter((text) => !/kilometre/.test(text));
+    expect(aboutTheArea()).toEqual(["You've left your area", "You've left your area"]);
+    await runWest(1470, 1620);
+    expect(aboutTheArea()).toEqual(["You've left your area", "You've left your area", 'Back in your area']);
+  });
+
+  it('stays silent when voice is off', async () => {
+    await tracking.startBackgroundTracking(bigTown, here(0, 0), { autoPause: true, voice: false, units: 'km' });
+    await runEast(1560);
+    expect(spoken()).toEqual([]);
+  });
+
+  it('does not repeat a kilometre after the app restarts', async () => {
+    await tracking.startBackgroundTracking(null, here(0, 0), { autoPause: true, voice: true, units: 'km' });
+    await runEast(1005);
+    expect(spoken()).toHaveLength(1);
+    restartApp();
+    (require('expo-speech').speak as jest.Mock).mockClear();
+    await runEast(1100, 1005);
+    expect(spoken()).toEqual([]);
+  });
+});
+
+describe('fixes that arrive twice, late, or on a different clock', () => {
+  // One fix a second while running east at 3 m/s. `stampedBehindMs` is how far the fixes'
+  // own clock is behind the phone's.
+  async function runEast(toX: number, fromX = 0, stampedBehindMs = 0) {
+    for (let x = fromX + 3; x <= toX; x += 3) {
+      advance(1);
+      await tracking.processLocationUpdate(at(x, 0), { accuracy: 4, timestamp: nowMs - stampedBehindMs });
+    }
+  }
+  async function stand(x: number, seconds: number, stampedBehindMs = 0) {
+    for (let i = 0; i < seconds; i++) {
+      advance(1);
+      await tracking.processLocationUpdate(at(x + Math.sin(i) * 1.5, Math.cos(i * 1.3) * 1.5), { accuracy: 4, timestamp: nowMs - stampedBehindMs });
+    }
+  }
+
+  it('listens for fixes directly as well as through the location task', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    expect(Location.startLocationUpdatesAsync).toHaveBeenCalledTimes(1);
+    expect(Location.watchPositionAsync).toHaveBeenCalledTimes(1);
+    const subscription = await (Location.watchPositionAsync as jest.Mock).mock.results[0].value;
+    await tracking.stopBackgroundTracking();
+    expect(subscription.remove).toHaveBeenCalled();
+  });
+
+  it('still records the run when the phone refuses the location task', async () => {
+    (Location.startLocationUpdatesAsync as jest.Mock).mockRejectedValueOnce(new Error('not allowed'));
+    const taskStarted = await tracking.startBackgroundTracking(town, here(0, 0));
+    expect(taskStarted).toBe(false);
+    expect(Location.watchPositionAsync).toHaveBeenCalledTimes(1);
+    // The direct line feeds the tracker.
+    const deliver = (Location.watchPositionAsync as jest.Mock).mock.calls[0][1];
+    for (let x = 3; x <= 60; x += 3) {
+      advance(1);
+      deliver({ coords: { latitude: at(x, 0).latitude, longitude: at(x, 0).longitude, accuracy: 4, speed: 3 }, timestamp: nowMs });
+    }
+    await tracking.stopBackgroundTracking();
+    expect((await tracking.readBgState()).coveredKm).toBeCloseTo(0.06, 2);
+  });
+
+  it('counts a fix once when it arrives by both routes', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    for (let x = 3; x <= 150; x += 3) {
+      advance(1);
+      await tracking.processLocationUpdate(at(x, 0), { accuracy: 4, timestamp: nowMs });
+      await tracking.processLocationUpdate(at(x, 0), { accuracy: 4, timestamp: nowMs });
+    }
+    const state = await tracking.readBgState();
+    expect(state.coveredKm).toBeCloseTo(0.15, 3);
+    expect(state.elapsedSeconds).toBe(50);
+  });
+
+  it('ignores a batch of old fixes that turns up minutes later', async () => {
+    // What the location task does once the phone has dozed: it delivers, in one go, fixes the
+    // direct line handled long ago.
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    const startedAt = nowMs;
+    await runEast(180);
+    const before = await tracking.readBgState();
+    for (let i = 1; i <= 60; i++) {
+      await tracking.processLocationUpdate(at(i * 3, 0), { accuracy: 4, timestamp: startedAt + i * 1000 });
+    }
+    const after = await tracking.readBgState();
+    expect(after.coveredKm).toBe(before.coveredKm);
+    expect(after.gpsTrace).toHaveLength(before.gpsTrace.length);
+  });
+
+  it('handles a late batch in order when nothing arrived live (the app was closed)', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    const startedAt = nowMs;
+    advance(600); // ten minutes with no JavaScript running
+    for (let i = 1; i <= 60; i++) {
+      await tracking.processLocationUpdate(at(i * 3, 0), { accuracy: 4, timestamp: startedAt + i * 1000 });
+    }
+    const state = await tracking.readBgState({ untilLastFix: true });
+    expect(state.coveredKm).toBeCloseTo(0.18, 2);
+    expect(state.totalSeconds).toBe(60); // timed by the fixes, not by when they were handled
+  });
+
+  it('does not announce a kilometre that was reached minutes ago', async () => {
+    const speak = require('expo-speech').speak as jest.Mock;
+    speak.mockClear();
+    await tracking.startBackgroundTracking(null, here(0, 0), { autoPause: true, voice: true, units: 'km' });
+    const startedAt = nowMs;
+    advance(900);
+    for (let i = 1; i <= 400; i++) {
+      await tracking.processLocationUpdate(at(i * 3, 0), { accuracy: 4, timestamp: startedAt + i * 1000 });
+    }
+    expect((await tracking.readBgState()).coveredKm).toBeCloseTo(1.2, 1);
+    expect(speak).not.toHaveBeenCalled();
+    // …and it is not announced later either, once fixes are live again.
+    for (let i = 401; i <= 420; i++) {
+      advance(1);
+      await tracking.processLocationUpdate(at(i * 3, 0), { accuracy: 4, timestamp: nowMs });
+    }
+    expect(speak).not.toHaveBeenCalled();
+  });
+
+  it('keeps the time when the run is paused by hand while already standing still', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0), { autoPause: true, voice: false, units: 'km' });
+    await runEast(60);
+    await stand(60, 90);
+    const standing = await tracking.readBgState();
+    expect(standing.isStill).toBe(true);
+    await tracking.pauseBackgroundTracking();
+    // The location task catches up with fixes taken just before the pause.
+    await tracking.processLocationUpdate(at(61, 1), { accuracy: 4, timestamp: nowMs - 400 });
+    await tracking.processLocationUpdate(at(60, 0), { accuracy: 4, timestamp: nowMs - 100 });
+    advance(30);
+    const paused = await tracking.readBgState();
+    expect(paused.elapsedSeconds).toBe(standing.elapsedSeconds);
+    expect(paused.totalSeconds).toBe(standing.totalSeconds);
+  });
+
+  it('does not take fixes from during a pause for new ones after resuming', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0), { autoPause: true, voice: false, units: 'km' });
+    await runEast(60);
+    await tracking.pauseBackgroundTracking();
+    const pausedAt = nowMs;
+    // Walks 90 m during the pause; the direct line sees those fixes (and ignores them).
+    for (let i = 1; i <= 60; i++) {
+      advance(1);
+      await tracking.processLocationUpdate(at(60 + i * 1.5, 0), { accuracy: 4, timestamp: nowMs });
+    }
+    await tracking.resumeBackgroundTracking();
+    // The location task now delivers the same minute of fixes, late.
+    for (let i = 1; i <= 60; i++) {
+      await tracking.processLocationUpdate(at(60 + i * 1.5, 0), { accuracy: 4, timestamp: pausedAt + i * 1000 });
+    }
+    await runEast(180, 150);
+    const state = await tracking.readBgState();
+    // 60 m before the pause and just under 30 m after it — not the 90 m walked in between.
+    expect(state.coveredKm).toBeGreaterThan(0.08);
+    expect(state.coveredKm).toBeLessThan(0.092);
+    expect(state.gpsTrace.filter((p) => p.gap)).toHaveLength(1);
+  });
+
+  it('works on a phone whose clock is five minutes ahead of the GPS', async () => {
+    const speak = require('expo-speech').speak as jest.Mock;
+    speak.mockClear();
+    const behind = 5 * 60_000;
+    await tracking.startBackgroundTracking(null, { coord: at(0, 0), accuracyM: 4, clockLagMs: behind }, { autoPause: true, voice: true, units: 'km' });
+    await runEast(600, 0, behind);
+    const running = await tracking.readBgState();
+    expect(running.coveredKm).toBeCloseTo(0.6, 2);
+    expect(running.elapsedSeconds).toBe(200);
+    expect(running.gps).toBe('good');
+    expect(running.isStill).toBe(false);
+    expect(running.currentSpeedMps!).toBeCloseTo(3, 0);
+
+    await stand(600, 40, behind);
+    const standing = await tracking.readBgState();
+    expect(standing.isStill).toBe(true);
+    expect(standing.totalSeconds).toBe(240);
+    expect(standing.elapsedSeconds).toBeGreaterThanOrEqual(198);
+    expect(standing.elapsedSeconds).toBeLessThanOrEqual(206);
+
+    await tracking.pauseBackgroundTracking();
+    advance(60);
+    await tracking.resumeBackgroundTracking();
+    await runEast(1020, 600, behind);
+    const end = await tracking.readBgState();
+    expect(end.coveredKm).toBeCloseTo(1.02, 1);
+    expect(end.totalSeconds).toBe(380);
+    expect(end.gps).toBe('good');
+    expect(speak).toHaveBeenCalledTimes(1);
+    expect(speak.mock.calls[0][0]).toMatch(/^1 kilometre\. Time, 5 minutes/);
+  });
+
+  it('is not thrown by a single fix with a garbled timestamp', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    await runEast(60);
+    // One fix stamped ten minutes into the future.
+    advance(1);
+    await tracking.processLocationUpdate(at(63, 0), { accuracy: 4, timestamp: nowMs + 600_000 });
+    advance(20);
+    // Nothing has arrived for 20 s: that is a lost signal, garbled fix or not.
+    expect((await tracking.readBgState()).gps).toBe('lost');
+  });
+
+  it('restarts the tracking service when the app comes back to a run in progress', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    restartApp();
+    await tracking.ensureTrackingService();
+    expect(Location.startLocationUpdatesAsync).toHaveBeenCalledWith(
+      tracking.LOCATION_TASK,
+      expect.objectContaining({ foregroundService: expect.any(Object) }),
+    );
+    expect(Location.watchPositionAsync).toHaveBeenCalled();
+  });
 });

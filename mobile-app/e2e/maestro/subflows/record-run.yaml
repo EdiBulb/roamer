@@ -12,11 +12,6 @@ tags:
 # One-time explanations shown before the very first run.
 - runFlow:
     when:
-      visible: "Track with the screen off"
-    commands:
-      - tapOn: "Not now"
-- runFlow:
-    when:
       visible: "For best tracking"
     commands:
       - tapOn: "Got it"
