@@ -1,0 +1,5 @@
+# Maestro workspace: only the numbered files are test flows; subflows/ holds shared steps.
+flows:
+  - "*.yaml"
+excludeTags:
+  - subflow

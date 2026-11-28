@@ -1,0 +1,43 @@
+# Run details: a note survives closing the screen, and deleting a run un-paints its streets.
+appId: com.roamer.app
+name: History - note and delete
+---
+- runFlow: subflows/launch-fresh.yaml
+- runFlow: subflows/skip-onboarding.yaml
+- runFlow: subflows/create-area.yaml
+- runFlow: subflows/record-run.yaml
+- runFlow: subflows/save-run.yaml
+
+- tapOn:
+    id: "run-card"
+- assertVisible: ".*E2E Block.*"
+- assertVisible: "[1-9][0-9]* streets? painted on this run"
+
+# Type a note and leave with the close button, without pressing Save Note.
+- tapOn: "How did this run feel.*"
+- inputText: "Felt good"
+- hideKeyboard
+- tapOn:
+    id: "run-detail-close"
+- tapOn:
+    id: "run-card"
+- assertVisible: "Felt good"
+
+# Delete warns about un-painting and then removes the run.
+- scrollUntilVisible:
+    element:
+      id: "delete-run-button"
+    direction: DOWN
+- tapOn:
+    id: "delete-run-button"
+- assertVisible: "Delete this run?"
+- assertVisible: ".*un-painted in E2E Block.*"
+- tapOn:
+    id: "confirm-delete-run-button"
+- assertVisible: "No runs yet"
+
+- tapOn:
+    id: "tab-journey"
+- extendedWaitUntil:
+    visible: ".*E2E Block · 0% explored.*"
+    timeout: 30000

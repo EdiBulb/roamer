@@ -1,0 +1,20 @@
+# Starts the app as a brand-new install: no data, permissions already granted,
+# standing in central Auckland (where the test area is drawn).
+appId: com.roamer.app
+tags:
+  - subflow
+---
+- setLocation:
+    latitude: -36.846178
+    longitude: 174.763633
+- launchApp:
+    clearState: true
+    permissions:
+      location: allow
+      notifications: allow
+# Development builds open on Expo's launcher screen and need to be pointed at Metro.
+# Preview / release builds skip this.
+- runFlow:
+    when:
+      true: ${DEV_CLIENT == 'true'}
+    file: open-dev-client.yaml

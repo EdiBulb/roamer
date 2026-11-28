@@ -1,0 +1,61 @@
+# A new user opens the app for the first time: onboarding, then an empty app that points
+# them to the next step instead of a dead end.
+appId: com.roamer.app
+name: First launch - onboarding and empty states
+---
+- runFlow: subflows/launch-fresh.yaml
+- extendedWaitUntil:
+    visible: "How well do you know your city?"
+    timeout: 60000
+# Each swipe moves exactly one slide.
+- swipe:
+    direction: LEFT
+- assertVisible: "Draw your territory"
+- assertVisible: ".*My Areas.*Create New Area.*"
+- swipe:
+    direction: LEFT
+- assertVisible: "Every step counts"
+- assertVisible: "\\+3 streets painted"
+- swipe:
+    direction: LEFT
+- assertVisible: "Show your progress"
+- swipe:
+    direction: LEFT
+- assertVisible: "Plant your flag"
+- swipe:
+    direction: LEFT
+- assertVisible: "Track your journey"
+- tapOn: "Start Exploring.*"
+
+# Empty history offers a way forward.
+- assertVisible: "No runs yet"
+- tapOn:
+    id: "empty-start-button"
+
+# Journey with no areas explains what to do first.
+- extendedWaitUntil:
+    visible:
+      id: "start-run-button"
+    timeout: 30000
+- assertVisible:
+    id: "no-area-hint"
+- assertVisible:
+    id: "create-first-area-button"
+
+# Trail works with no data.
+- tapOn:
+    id: "tab-trail"
+- assertVisible: "Your running habit"
+- assertNotVisible: "CURRENT STREAK"
+
+# Onboarding is shown only once.
+- stopApp
+- launchApp
+- runFlow:
+    when:
+      true: ${DEV_CLIENT == 'true'}
+    file: subflows/open-dev-client.yaml
+- extendedWaitUntil:
+    visible: "Discoveries"
+    timeout: 60000
+- assertNotVisible: "Skip"

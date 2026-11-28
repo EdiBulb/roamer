@@ -1,0 +1,32 @@
+# Refusing the location permission leads to a clear explanation and a way to fix it,
+# not a spinner or a misleading "still finding you".
+appId: com.roamer.app
+name: Location permission denied
+---
+- launchApp:
+    clearState: true
+    permissions:
+      location: deny
+      notifications: allow
+- runFlow:
+    when:
+      true: ${DEV_CLIENT == 'true'}
+    file: subflows/open-dev-client.yaml
+- runFlow: subflows/skip-onboarding.yaml
+- tapOn:
+    id: "tab-journey"
+- extendedWaitUntil:
+    visible:
+      id: "location-error"
+    timeout: 30000
+- assertVisible: "Location is off for Roamer"
+- assertVisible:
+    id: "open-settings-button"
+- assertVisible:
+    id: "retry-location-button"
+
+- tapOn:
+    id: "start-run-button"
+- assertVisible: ".*Turn it on in Settings.*"
+- assertNotVisible: "Still finding you"
+- tapOn: "Not now"

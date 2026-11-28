@@ -1,0 +1,12 @@
+appId: com.roamer.app
+tags:
+  - subflow
+---
+- openLink: "exp+roamer://expo-development-client/?url=http%3A%2F%2F10.0.2.2%3A8081"
+# First launch after clearing data shows Expo's developer-menu introduction.
+- runFlow:
+    when:
+      visible: "This is the developer menu.*"
+    commands:
+      - tapOn: "Continue"
+      - pressKey: back

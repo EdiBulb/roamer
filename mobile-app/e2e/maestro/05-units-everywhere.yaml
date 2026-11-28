@@ -1,0 +1,40 @@
+# Switching to miles changes every screen straight away - no restart needed.
+appId: com.roamer.app
+name: Units setting reaches every screen
+---
+- runFlow: subflows/launch-fresh.yaml
+- runFlow: subflows/skip-onboarding.yaml
+- runFlow: subflows/create-area.yaml
+- runFlow: subflows/record-run.yaml
+- runFlow: subflows/save-run.yaml
+
+- assertVisible: "min/km"
+- tapOn:
+    id: "tab-trail"
+- tapOn:
+    id: "settings-button"
+# Leftovers from the old turn-by-turn navigation must not come back.
+- assertNotVisible: "Announce turns"
+- assertVisible: "Voice alerts"
+- tapOn:
+    id: "segment-miles"
+- pressKey: back
+- assertVisible:
+    id: "month-distance"
+- assertVisible: "mi"
+
+- tapOn:
+    id: "tab-discoveries"
+- assertVisible: "min/mi"
+- assertNotVisible: "min/km"
+
+- tapOn:
+    id: "tab-journey"
+- tapOn:
+    id: "start-run-button"
+- extendedWaitUntil:
+    visible:
+      id: "pause-button"
+    timeout: 15000
+- assertVisible: "mi covered"
+- assertVisible: "min/mi"

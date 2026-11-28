@@ -1,0 +1,54 @@
+# Runs once around the block by St Patrick's Cathedral (about 360 m) and stops on the
+# run summary screen. Expects the Journey tab with an area selected.
+appId: com.roamer.app
+tags:
+  - subflow
+---
+- setLocation:
+    latitude: -36.846362
+    longitude: 174.762536
+- tapOn:
+    id: "start-run-button"
+# One-time explanations shown before the very first run.
+- runFlow:
+    when:
+      visible: "Track with the screen off"
+    commands:
+      - tapOn: "Not now"
+- runFlow:
+    when:
+      visible: "For best tracking"
+    commands:
+      - tapOn: "Got it"
+- extendedWaitUntil:
+    visible:
+      id: "pause-button"
+    timeout: 15000
+# speed is in metres per second — an easy running pace.
+- travel:
+    points:
+      - -36.846362,174.762536
+      - -36.845934,174.762733
+      - -36.845545,174.762912
+      - -36.845697,174.763438
+      - -36.845801,174.763799
+      - -36.845996,174.764469
+      - -36.846813,174.764135
+      - -36.846707,174.763677
+    speed: 4
+# The screen refreshes from the tracker every 2 seconds.
+- extendedWaitUntil:
+    visible: "[1-9][0-9]* streets? painted this run"
+    timeout: 20000
+- tapOn:
+    id: "pause-button"
+- assertVisible: ".*Paused.*"
+- tapOn:
+    id: "finish-run-button"
+- assertVisible: "End your run?"
+- tapOn:
+    id: "confirm-end-run-button"
+- extendedWaitUntil:
+    visible:
+      id: "save-run-button"
+    timeout: 15000

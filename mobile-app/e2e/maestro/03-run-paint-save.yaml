@@ -1,0 +1,37 @@
+# The core loop: run a block, watch its streets get painted, save, and find the run in history.
+appId: com.roamer.app
+name: Run, paint streets, save
+---
+- runFlow: subflows/launch-fresh.yaml
+- runFlow: subflows/skip-onboarding.yaml
+- runFlow: subflows/create-area.yaml
+- runFlow: subflows/record-run.yaml
+
+# Summary: the distance must be what was run (a timing bug used to reset it to 0.00 here).
+- copyTextFrom:
+    id: "summary-distance"
+- assertTrue: ${maestro.copiedText >= 0.25 && maestro.copiedText <= 0.55}
+- assertVisible:
+    id: "area-progress"
+- assertVisible: "[1-9][0-9]* new streets? painted"
+- assertVisible: "Discard run"
+
+- runFlow: subflows/save-run.yaml
+
+# History shows the run with its area and painted streets.
+- assertVisible: "1 run recorded"
+- assertVisible: ".*E2E Block.*"
+- assertVisible: "[1-9][0-9]* streets?"
+
+# The area's progress moved off 0%.
+- tapOn:
+    id: "tab-journey"
+- extendedWaitUntil:
+    visible: ".*E2E Block · [1-9][0-9]*% explored.*"
+    timeout: 30000
+
+# Trail counts it.
+- tapOn:
+    id: "tab-trail"
+- assertVisible: "CURRENT STREAK"
+- assertVisible: ".*1 day.*"

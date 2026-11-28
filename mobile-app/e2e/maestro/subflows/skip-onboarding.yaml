@@ -1,0 +1,9 @@
+appId: com.roamer.app
+tags:
+  - subflow
+---
+- extendedWaitUntil:
+    visible: "Skip"
+    timeout: 60000
+- tapOn: "Skip"
+- assertVisible: "Discoveries"

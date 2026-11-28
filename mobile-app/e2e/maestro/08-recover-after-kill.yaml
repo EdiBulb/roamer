@@ -1,0 +1,78 @@
+# Android can close the app at any time. A run in progress must still be there afterwards,
+# and so must a finished run that was not saved yet.
+appId: com.roamer.app
+name: Recover a run after the app is killed
+---
+- runFlow: subflows/launch-fresh.yaml
+- runFlow: subflows/skip-onboarding.yaml
+- runFlow: subflows/create-area.yaml
+
+# Part 1: killed while running
+- setLocation:
+    latitude: -36.846362
+    longitude: 174.762536
+- tapOn:
+    id: "start-run-button"
+- runFlow:
+    when:
+      visible: "Track with the screen off"
+    commands:
+      - tapOn: "Not now"
+- runFlow:
+    when:
+      visible: "For best tracking"
+    commands:
+      - tapOn: "Got it"
+- extendedWaitUntil:
+    visible:
+      id: "pause-button"
+    timeout: 15000
+- travel:
+    points:
+      - -36.846362,174.762536
+      - -36.845934,174.762733
+      - -36.845545,174.762912
+      - -36.845697,174.763438
+    speed: 4
+
+- killApp
+- launchApp
+- runFlow:
+    when:
+      true: ${DEV_CLIENT == 'true'}
+    file: subflows/open-dev-client.yaml
+- tapOn:
+    id: "tab-journey"
+# The running screen is back, with the distance already covered.
+- extendedWaitUntil:
+    visible:
+      id: "pause-button"
+    timeout: 60000
+- copyTextFrom:
+    id: "stat-distance"
+- assertTrue: ${maestro.copiedText >= 0.08}
+
+# Part 2: killed on the summary screen before saving
+- tapOn:
+    id: "pause-button"
+- tapOn:
+    id: "finish-run-button"
+- tapOn:
+    id: "confirm-end-run-button"
+- extendedWaitUntil:
+    visible:
+      id: "save-run-button"
+    timeout: 15000
+- killApp
+- launchApp
+- runFlow:
+    when:
+      true: ${DEV_CLIENT == 'true'}
+    file: subflows/open-dev-client.yaml
+- tapOn:
+    id: "tab-journey"
+- extendedWaitUntil:
+    visible: "This run wasn.t saved last time.*"
+    timeout: 60000
+- runFlow: subflows/save-run.yaml
+- assertVisible: "1 run recorded"

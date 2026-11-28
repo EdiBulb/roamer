@@ -1,0 +1,26 @@
+# From the run summary: save, dismiss any badge pop-up, and return to Discoveries.
+appId: com.roamer.app
+tags:
+  - subflow
+---
+- scrollUntilVisible:
+    element:
+      id: "save-run-button"
+    direction: DOWN
+- tapOn:
+    id: "save-run-button"
+- runFlow:
+    when:
+      visible:
+        id: "badge-continue-button"
+    commands:
+      - tapOn:
+          id: "badge-continue-button"
+- scrollUntilVisible:
+    element:
+      id: "summary-done-button"
+    direction: DOWN
+- tapOn:
+    id: "summary-done-button"
+- assertVisible:
+    id: "run-card"

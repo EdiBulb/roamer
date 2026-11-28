@@ -1,0 +1,36 @@
+# Draws a four-corner area around the current position and waits for its streets to load.
+# Expects to start on any tab; ends on the Journey tab with the area selected.
+appId: com.roamer.app
+tags:
+  - subflow
+---
+- tapOn:
+    id: "tab-journey"
+- extendedWaitUntil:
+    visible:
+      id: "create-first-area-button"
+    timeout: 30000
+- tapOn:
+    id: "create-first-area-button"
+- assertVisible: "Tap on the map to draw your area"
+# Corners as a share of the screen, so the flow works on any screen size.
+- tapOn:
+    point: "25%,35%"
+- tapOn:
+    point: "75%,35%"
+- tapOn:
+    point: "75%,60%"
+- tapOn:
+    point: "25%,60%"
+- assertVisible: ".*km².*"
+- tapOn:
+    id: "area-confirm-button"
+- tapOn:
+    id: "area-name-input"
+- inputText: "E2E Block"
+- tapOn:
+    id: "area-create-button"
+# Street data comes from a public server and can take a while.
+- extendedWaitUntil:
+    visible: ".*E2E Block · 0% explored.*"
+    timeout: 120000

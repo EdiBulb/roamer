@@ -1,0 +1,44 @@
+# An accidental run can be thrown away, and it stays thrown away.
+appId: com.roamer.app
+name: Discard a run
+---
+- runFlow: subflows/launch-fresh.yaml
+- runFlow: subflows/skip-onboarding.yaml
+- runFlow: subflows/create-area.yaml
+- runFlow: subflows/record-run.yaml
+
+- scrollUntilVisible:
+    element:
+      id: "discard-run-button"
+    direction: DOWN
+- tapOn:
+    id: "discard-run-button"
+- assertVisible: "Discard this run?"
+- tapOn: "Keep"
+- assertVisible:
+    id: "save-run-button"
+- tapOn:
+    id: "discard-run-button"
+- tapOn: "Discard"
+
+- assertVisible:
+    id: "start-run-button"
+- assertVisible: ".*E2E Block · 0% explored.*"
+- tapOn:
+    id: "tab-discoveries"
+- assertVisible: "No runs yet"
+
+# It does not come back after a restart.
+- stopApp
+- launchApp
+- runFlow:
+    when:
+      true: ${DEV_CLIENT == 'true'}
+    file: subflows/open-dev-client.yaml
+- tapOn:
+    id: "tab-journey"
+- extendedWaitUntil:
+    visible:
+      id: "start-run-button"
+    timeout: 60000
+- assertNotVisible: "Run Complete.*"
