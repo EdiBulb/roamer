@@ -5,12 +5,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MapboxGL from '@rnmapbox/maps';
 import { MAPBOX_TOKEN, COLOR_NEW, COLOR_OVERLAP, COLOR_OUTSIDE } from '../constants';
 import { Area, Badge, Coordinate, CoverageMap, RunRecord, TracePoint } from '../types';
-import { saveRunRecord } from '../services/storage';
+import { loadRunHistory, saveRunRecord } from '../services/storage';
 import { clearPendingRun } from '../services/bgTracking';
 import { archiveGpsLog } from '../services/gpsLog';
-import { getNewlyEarnedBadges } from '../services/badges';
+import { badgeDescription, getNewlyEarnedBadges, totalPaintedKm } from '../services/badges';
 import { coverTrace, streetsOfArea } from '../services/matching';
-import { applyRunPaint, getTotalColoredSegmentCount } from '../services/areaStorage';
+import { applyRunPaint } from '../services/areaStorage';
 import { classifyRouteCoordinates } from '../services/routeClassifier';
 import { Units, distanceUnitLong, formatDistance, formatDuration, formatPace, formatStreetLength, paceUnit } from '../utils/format';
 import { formatPercent, planRunPaint } from '../utils/stats';
@@ -22,7 +22,10 @@ MapboxGL.setAccessToken(MAPBOX_TOKEN);
 
 interface Props {
   coveredKm: number;
+  // The run's time (with auto-pause on: without the time spent standing still).
   elapsedSeconds: number;
+  // Start to finish, standing still included. Shown as well when it differs.
+  totalSeconds?: number;
   units: Units;
   // Called after the run was saved and the user tapped Done.
   onHome: () => void;
@@ -70,7 +73,12 @@ function toCollection(lines: Coordinate[][]): GeoJSON.FeatureCollection<GeoJSON.
   return features.length > 0 ? { type: 'FeatureCollection', features } : null;
 }
 
-export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onDiscard, activeArea, gpsTrace, runCoverage, notice }: Props) {
+// A few seconds of difference between the two times is not worth a line on the screen.
+const MIN_STOPPED_TO_SHOW_S = 5;
+
+export function RunSummaryScreen({ coveredKm, elapsedSeconds, totalSeconds, units, onHome, onDiscard, activeArea, gpsTrace, runCoverage, notice }: Props) {
+  const stoppedSeconds = Math.max(0, (totalSeconds ?? elapsedSeconds) - elapsedSeconds);
+  const showStopped = stoppedSeconds >= MIN_STOPPED_TO_SHOW_S;
   const runNameRef = useRef(defaultRunName());
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -125,6 +133,7 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onD
       date: new Date().toISOString(),
       distanceKm: coveredKm,
       elapsedSeconds,
+      ...(showStopped ? { totalSeconds } : {}),
       routeCoordinates: gpsTrace,
       newStreets: [],
       areaId: activeArea?.id,
@@ -133,7 +142,8 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onD
       paintedM: plan ? Math.round(plan.paintedM) : undefined,
     };
 
-    const prevTotal = await getTotalColoredSegmentCount();
+    // Badges go by the total length of street painted by the saved runs.
+    const prevPaintedKm = totalPaintedKm(await loadRunHistory());
     const conqueredNow = activeArea && plan ? await applyRunPaint(activeArea.id, plan) : false;
 
     await saveRunRecord(record);
@@ -141,8 +151,7 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onD
     await clearPendingRun();
     await archiveGpsLog(record.id);
 
-    const newTotal = await getTotalColoredSegmentCount();
-    const earned = getNewlyEarnedBadges(prevTotal, newTotal);
+    const earned = getNewlyEarnedBadges(prevPaintedKm, prevPaintedKm + (record.paintedM ?? 0) / 1000);
 
     setSaved(true);
     if (conqueredNow && plan) {
@@ -212,6 +221,11 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onD
           <Text style={styles.statLabel}>Time</Text>
         </View>
       </View>
+      {showStopped && (
+        <Text style={styles.stoppedNote} testID="stopped-note">
+          {formatDuration(stoppedSeconds)} standing still not counted · {formatDuration(totalSeconds!)} in total
+        </Text>
+      )}
 
       {/* Area progress — the point of the run, so it is shown before saving too */}
       {activeArea && plan && (
@@ -299,6 +313,32 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onD
         )}
       </View>
 
+
+
+      {/* Badge achievement modal */}
+      <Modal visible={badgeModalVisible} transparent animationType="fade" onRequestClose={() => setBadgeModalVisible(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>New Badge{newBadges.length > 1 ? 's' : ''} Unlocked! 🎉</Text>
+            {newBadges.map((badge) => (
+              <View key={badge.id} style={styles.badgeRow}>
+                <Text style={styles.badgeEmoji}>{badge.emoji}</Text>
+                <View style={styles.badgeTextCol}>
+                  <Text style={styles.badgeName}>{badge.name}</Text>
+                  <Text style={styles.badgeDesc}>{badgeDescription(badge, units)}</Text>
+                </View>
+              </View>
+            ))}
+            <TouchableOpacity style={styles.modalButton} onPress={() => { setBadgeModalVisible(false); }} testID="badge-continue-button">
+              <Text style={styles.modalButtonText}>Continue</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+    </ScrollView>
+
+    {/* Save / Discard (or Done / Share) stay on screen however long the summary is */}
+    <View style={styles.footer}>
       {!saved ? (
         <View style={styles.unsavedActions}>
           <TouchableOpacity
@@ -326,29 +366,7 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onD
           )}
         </View>
       )}
-
-
-      {/* Badge achievement modal */}
-      <Modal visible={badgeModalVisible} transparent animationType="fade" onRequestClose={() => setBadgeModalVisible(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>New Badge{newBadges.length > 1 ? 's' : ''} Unlocked! 🎉</Text>
-            {newBadges.map((badge) => (
-              <View key={badge.id} style={styles.badgeRow}>
-                <Text style={styles.badgeEmoji}>{badge.emoji}</Text>
-                <View style={styles.badgeTextCol}>
-                  <Text style={styles.badgeName}>{badge.name}</Text>
-                  <Text style={styles.badgeDesc}>{badge.description}</Text>
-                </View>
-              </View>
-            ))}
-            <TouchableOpacity style={styles.modalButton} onPress={() => { setBadgeModalVisible(false); }} testID="badge-continue-button">
-              <Text style={styles.modalButtonText}>Continue</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-    </ScrollView>
+    </View>
 
     {activeArea && (
       <ShareCardModal
@@ -376,7 +394,8 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onD
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F5F5F5' },
-  content: { paddingBottom: 40 },
+  content: { paddingBottom: 24 },
+  footer: { backgroundColor: '#fff', borderTopWidth: 1, borderTopColor: '#EEEEEE', paddingTop: 12, paddingBottom: 6 },
   header: {
     backgroundColor: '#fff',
     paddingBottom: 20,
@@ -416,6 +435,7 @@ const styles = StyleSheet.create({
   statDivider: { width: 1, backgroundColor: '#E0E0E0', marginVertical: 4 },
   statValue: { fontSize: 24, fontWeight: '700', color: '#1A1A1A' },
   statLabel: { fontSize: 12, color: '#757575', letterSpacing: 0.5 },
+  stoppedNote: { fontSize: 12, color: '#757575', textAlign: 'center', marginTop: 6 },
   progressCard: {
     backgroundColor: '#E8F5E9',
     marginHorizontal: 16,
@@ -447,7 +467,7 @@ const styles = StyleSheet.create({
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   legendDot: { width: 10, height: 10, borderRadius: 5 },
   legendText: { fontSize: 11, fontWeight: '600', color: '#1A1A1A' },
-  unsavedActions: { marginHorizontal: 24, marginTop: 24, marginBottom: 24, gap: 6 },
+  unsavedActions: { marginHorizontal: 24 },
   saveButton: {
     backgroundColor: '#4CAF50',
     paddingVertical: 16,
@@ -461,8 +481,7 @@ const styles = StyleSheet.create({
   buttonRow: {
     flexDirection: 'row',
     marginHorizontal: 24,
-    marginTop: 24,
-    marginBottom: 24,
+    marginBottom: 8,
     gap: 12,
   },
   doneButton: {

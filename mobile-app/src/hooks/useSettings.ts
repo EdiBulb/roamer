@@ -7,14 +7,17 @@ export type { Units } from '../utils/format';
 const STORAGE_KEY = 'app_settings';
 
 export interface AppSettings {
-  // Spoken alerts when the runner leaves or re-enters their area.
+  // Spoken announcements during a run: every kilometre/mile, and leaving or re-entering the area.
   voiceEnabled: boolean;
   units: Units;
+  // Standing still (traffic lights) does not count towards a run's time.
+  autoPause: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
   voiceEnabled: true,
   units: 'km',
+  autoPause: true,
 };
 
 // One copy of the settings shared by every screen. Each screen used to load its own copy,
@@ -38,6 +41,7 @@ function load(): Promise<void> {
         publish({
           voiceEnabled: typeof stored.voiceEnabled === 'boolean' ? stored.voiceEnabled : DEFAULT_SETTINGS.voiceEnabled,
           units: stored.units === 'miles' ? 'miles' : 'km',
+          autoPause: typeof stored.autoPause === 'boolean' ? stored.autoPause : DEFAULT_SETTINGS.autoPause,
         });
       })
       .catch(() => {});

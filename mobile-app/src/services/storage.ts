@@ -1,4 +1,5 @@
 import { RunRecord } from '../types';
+import { deleteGpsLog } from './gpsLog';
 import { dataDir, deleteJsonFile, readAllJsonFiles, writeJsonFile } from './fileStore';
 
 // One JSON file per run: <documents>/runs/<id>.json
@@ -27,6 +28,7 @@ export async function saveRunRecord(record: RunRecord): Promise<void> {
 export async function deleteRunRecord(id: string): Promise<void> {
   const existing = await loadRunHistory();
   deleteJsonFile(runsDir(), fileName(id));
+  deleteGpsLog(id);
   cache = existing.filter((r) => r.id !== id);
 }
 

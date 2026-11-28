@@ -120,6 +120,13 @@ export function gpsLogFileFor(runId: string): File | null {
   }
 }
 
+// A deleted run takes its log with it — the log shows where the run went.
+export function deleteGpsLog(runId: string): void {
+  try {
+    gpsLogFileFor(runId)?.delete();
+  } catch {}
+}
+
 // Test hook: forget the in-memory copy, as after the app restarts.
 export function resetGpsLogForTests(): void {
   live = null;

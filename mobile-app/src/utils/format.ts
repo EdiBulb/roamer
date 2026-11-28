@@ -1,6 +1,6 @@
 export type Units = 'km' | 'miles';
 
-const KM_PER_MILE = 1.609344;
+export const KM_PER_MILE = 1.609344;
 
 function toUnits(km: number, units: Units): number {
   return units === 'miles' ? km / KM_PER_MILE : km;
@@ -36,6 +36,18 @@ export function formatPace(km: number, seconds: number, units: Units): string {
   const secondsPerUnit = seconds / toUnits(km, units);
   const m = Math.floor(secondsPerUnit / 60).toString().padStart(2, '0');
   const s = Math.floor(secondsPerUnit % 60).toString().padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+// The pace that goes with a speed in m/s — used for the current pace, which comes from the
+// last few seconds of movement. Rounded to 5 s: finer than that is GPS noise. "--:--" when
+// there is no speed to go on.
+export function formatPaceOfSpeed(speedMps: number | null | undefined, units: Units): string {
+  if (!speedMps || speedMps < 0.5) return '--:--';
+  const metresPerUnit = units === 'miles' ? KM_PER_MILE * 1000 : 1000;
+  const secondsPerUnit = Math.round(metresPerUnit / speedMps / 5) * 5;
+  const m = Math.floor(secondsPerUnit / 60).toString().padStart(2, '0');
+  const s = (secondsPerUnit % 60).toString().padStart(2, '0');
   return `${m}:${s}`;
 }
 

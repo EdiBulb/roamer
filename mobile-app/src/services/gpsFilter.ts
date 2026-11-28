@@ -30,6 +30,20 @@ export interface TrackingRules {
   toleranceMaxM: number;
   toleranceGrowFromM: number;
   toleranceGrowShare: number;
+  // Standing still (traffic lights, a drink stop): the runner has stopped once they have
+  // averaged under stopSpeedMps since the last counted move, for at least stopAfterS — and for
+  // longer than turning round on the spot would take (see runTracker.ts). A fix that reports
+  // a speed of movingSpeedMps or more says they are moving, whatever the positions suggest.
+  // The time stopped is taken off the moving time.
+  stopAfterS: number;
+  stopSpeedMps: number;
+  stopMarginS: number;
+  movingSpeedMps: number;
+  // On a phone that reports real speeds, readings under stillSpeedMps mean the runner is
+  // standing: positions that wander meanwhile are GPS drift, not movement, unless they end up
+  // more than stillOverrideM beyond what would normally count as a move.
+  stillSpeedMps: number;
+  stillOverrideM: number;
 }
 
 // Chosen with the GPS simulation in __tests__/sim (see TESTING.md): these keep the distance
@@ -46,11 +60,36 @@ export const DEFAULT_RULES: TrackingRules = {
   toleranceMaxM: 25,
   toleranceGrowFromM: 10,
   toleranceGrowShare: 0.4,
+  stopAfterS: 6,
+  stopSpeedMps: 0.75, // slower than a stroll
+  stopMarginS: 3,
+  movingSpeedMps: 1.0,
+  stillSpeedMps: 0.5,
+  stillOverrideM: 30,
 };
 
 export function matchTolerance(accuracyM: number | null | undefined, rules: TrackingRules = DEFAULT_RULES): number {
   const extra = Math.max(0, (accuracyM ?? 0) - rules.toleranceGrowFromM) * rules.toleranceGrowShare;
   return Math.min(rules.toleranceMaxM, rules.toleranceM + extra);
+}
+
+// How well the phone can currently tell where it is, for the indicator on the running screen.
+//   good — fixes are arriving and are accurate
+//   fair — usable, but the distance and the painting are a little less exact
+//   weak — the phone's own error estimate is so large that fixes are being ignored
+//   lost — nothing has arrived for a while (tunnel, indoors)
+export type GpsSignal = 'good' | 'fair' | 'weak' | 'lost';
+
+export const GPS_LOST_AFTER_MS = 15_000;
+const FAIR_FROM_M = 15;
+
+export function gpsSignal(
+  lastFixMs: number | null | undefined, accuracyM: number | null | undefined, nowMs: number, rules: TrackingRules = DEFAULT_RULES,
+): GpsSignal {
+  if (lastFixMs == null || nowMs - lastFixMs > GPS_LOST_AFTER_MS) return 'lost';
+  if (accuracyM == null) return 'good';
+  if (accuracyM > rules.maxAccuracyM) return 'weak';
+  return accuracyM > FAIR_FROM_M ? 'fair' : 'good';
 }
 
 export interface Fix {
@@ -69,6 +108,11 @@ export interface Fix {
 //                   continue from here, but do not count the jump as distance run
 export type FixDecision = 'accept' | 'hold' | 'reject-accuracy' | 'reject-speed' | 'restart';
 
+// The shortest move that counts for a fix this accurate (see minMoveM above).
+export function minMove(fix: Fix, rules: TrackingRules = DEFAULT_RULES): number {
+  return Math.max(rules.minMoveM, (fix.accuracyM ?? 0) * rules.minMoveAccuracyShare);
+}
+
 export function judgeFix(
   previous: Fix | null,
   next: Fix,
@@ -79,8 +123,7 @@ export function judgeFix(
   if (!previous) return 'accept';
 
   const metres = haversineM(previous.coord, next.coord);
-  const minMove = Math.max(rules.minMoveM, (next.accuracyM ?? 0) * rules.minMoveAccuracyShare);
-  if (metres < minMove) return 'hold';
+  if (metres < minMove(next, rules)) return 'hold';
   if (metres < rules.speedCheckFromM) return 'accept';
 
   // Timestamps can repeat or arrive out of order; treat anything under a second as one second.

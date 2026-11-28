@@ -7,6 +7,10 @@ interface UseLocationResult {
   location: Coordinate | null;
   // The phone's own error estimate for `location`, in metres (null if it gave none).
   accuracy: number | null;
+  // How far the phone's clock is ahead of the clock the GPS stamps its fixes with: the
+  // smallest "arrived − taken" seen so far (null until there is a live fix). Normally a few
+  // hundred milliseconds; minutes on a phone whose clock is set wrong.
+  clockLagMs: number | null;
   // false while `location` is only the phone's remembered last position (which can be old
   // and far away); true once the GPS has delivered a position in this session.
   isLive: boolean;
@@ -21,6 +25,7 @@ interface UseLocationResult {
 export function useLocation(): UseLocationResult {
   const [location, setLocation] = useState<Coordinate | null>(null);
   const [accuracy, setAccuracy] = useState<number | null>(null);
+  const [clockLagMs, setClockLagMs] = useState<number | null>(null);
   const [isLive, setIsLive] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -65,6 +70,10 @@ export function useLocation(): UseLocationResult {
             if (cancelled) return;
             setLocation({ latitude: pos.coords.latitude, longitude: pos.coords.longitude });
             setAccuracy(pos.coords.accuracy ?? null);
+            if (pos.timestamp) {
+              const lag = Date.now() - pos.timestamp;
+              setClockLagMs((best) => (best == null || lag < best ? lag : best));
+            }
             setIsLive(true);
             setLoading(false);
           },
@@ -95,5 +104,5 @@ export function useLocation(): UseLocationResult {
     return () => sub.remove();
   }, [error, retry]);
 
-  return { location, accuracy, isLive, loading, error, permissionDenied, retry };
+  return { location, accuracy, clockLagMs, isLive, loading, error, permissionDenied, retry };
 }

@@ -33,8 +33,10 @@ module.exports = {
         'android.permission.READ_MEDIA_VISUAL_USER_SELECTED',
         'android.permission.READ_EXTERNAL_STORAGE',
       ],
+      // No ACCESS_BACKGROUND_LOCATION ("Allow all the time"): a run is always started from
+      // the app, and the foreground service it starts keeps receiving location with the screen
+      // off under the ordinary "While using the app" permission.
       permissions: [
-        'android.permission.ACCESS_BACKGROUND_LOCATION',
         'android.permission.FOREGROUND_SERVICE',
         'android.permission.FOREGROUND_SERVICE_LOCATION',
         'android.permission.POST_NOTIFICATIONS',
@@ -47,8 +49,9 @@ module.exports = {
     plugins: [
       '@rnmapbox/maps',
       ['expo-location', {
-        locationAlwaysAndWhenInUsePermission: 'Roamer needs your location to track your run, including in the background when your screen is off.',
-        isAndroidBackgroundLocationEnabled: true,
+        locationWhenInUsePermission: 'Roamer uses your location to show the map and to record your runs.',
+        locationAlwaysAndWhenInUsePermission: 'Roamer uses your location to record your run, including while your screen is off.',
+        isAndroidBackgroundLocationEnabled: false,
         isAndroidForegroundServiceEnabled: true,
       }],
     ],

@@ -20,7 +20,12 @@ export interface RunRecord {
   name: string;
   date: string;
   distanceKm: number;
+  // The run's time as shown everywhere. With auto-pause on, time spent standing still is not
+  // part of it.
   elapsedSeconds: number;
+  // Start to finish (minus manual pauses), standing still included. Only saved when auto-pause
+  // took something off.
+  totalSeconds?: number;
   routeCoordinates: TracePoint[];
   newStreets: string[];
   newStreetSegments?: Coordinate[][];
@@ -43,6 +48,9 @@ export interface RoadSegment {
   // Four or more lanes: the footpath is far enough from the centre line to need extra
   // matching tolerance.
   wide?: boolean;
+  // One-way for traffic. Two one-way lines with the same name running side by side in opposite
+  // directions are the two halves of a divided road (see "twins" in services/matching.ts).
+  oneway?: boolean;
 }
 
 export interface Area {
@@ -64,6 +72,6 @@ export interface Badge {
   id: string;
   name: string;
   emoji: string;
-  description: string;
-  requiredStreets: number;
+  // Kilometres of street painted in total (across all areas) to earn it.
+  requiredKm: number;
 }

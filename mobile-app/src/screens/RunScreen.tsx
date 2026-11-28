@@ -5,7 +5,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import AsyncStorageLib from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
-import * as Speech from 'expo-speech';
 
 import { useLocation } from '../hooks/useLocation';
 import { MapDisplay, FollowMode } from '../components/MapDisplay';
@@ -19,16 +18,18 @@ import { MyAreasSheet } from '../components/MyAreasSheet';
 import { loadAreas, mergeAreas } from '../services/areaStorage';
 import { isPointInPolygon } from '../utils/geo';
 import { areaProgress, formatPercent, planRunPaint } from '../utils/stats';
+import { GpsSignal } from '../services/gpsFilter';
 import {
   BgState,
-  WATCH_OPTIONS,
+  RunOptions,
+  setRunOptions,
   startBackgroundTracking,
+  ensureTrackingService,
   pauseBackgroundTracking,
   resumeBackgroundTracking,
   stopBackgroundTracking,
   readBgState,
   clearBgState,
-  processLocationUpdate,
   getUnfinishedRun,
   savePendingRun,
   loadPendingRun,
@@ -40,7 +41,9 @@ const COLLAPSED_VISIBLE = 90;
 const CARD_COLLAPSED_VISIBLE = 80;
 
 const BATTERY_OPT_KEY = '@roamer/battery_opt_shown';
-const BG_PERMISSION_ASKED_KEY = '@roamer/bg_permission_asked';
+// The map display switches (hide my location, hide labels, show area names).
+const MAP_DISPLAY_KEY = '@roamer/map_display';
+const COUNTDOWN_FROM = 3;
 
 function calcBearing(a: Coordinate, b: Coordinate): number {
   const lat1 = (a.latitude * Math.PI) / 180;
@@ -76,6 +79,8 @@ export function RunScreen() {
     .filter((r) => r.routeCoordinates?.length >= 2 && (!activeArea || r.areaId === activeArea.id))
     .map((r) => r.routeCoordinates);
   const [showCreateArea, setShowCreateArea] = useState(false);
+  // The area whose outline is being redrawn (the create-area modal doubles as the editor).
+  const [boundaryEditArea, setBoundaryEditArea] = useState<Area | null>(null);
   const [showMyAreas, setShowMyAreas] = useState(false);
   const activeAreaIdRef = useRef<string | null>(null);
 
@@ -97,11 +102,12 @@ export function RunScreen() {
     });
   }, []));
 
-  const settingsRef = useRef(settings);
-  useEffect(() => { settingsRef.current = settings; }, [settings]);
+  // How the tracker treats a run. The tracker keeps its own copy, because it may be running
+  // with the screen off; that copy is brought up to date if the settings change mid-run.
+  const runOptions: RunOptions = { autoPause: settings.autoPause, voice: settings.voiceEnabled, units: settings.units };
 
   const {
-    location, accuracy: locationAccuracy, isLive: locationIsLive,
+    location, accuracy: locationAccuracy, clockLagMs: locationClockLagMs, isLive: locationIsLive,
     loading: locationLoading, error: locationError, permissionDenied, retry: retryLocation,
   } = useLocation();
 
@@ -110,12 +116,39 @@ export function RunScreen() {
   const [privacyHideLocation, setPrivacyHideLocation] = useState(false);
   const [privacyHideLabels, setPrivacyHideLabels] = useState(false);
   const [privacyShowAreaBadges, setPrivacyShowAreaBadges] = useState(false);
+  // The switches are remembered between launches.
+  const privacyLoadedRef = useRef(false);
+  useEffect(() => {
+    AsyncStorageLib.getItem(MAP_DISPLAY_KEY)
+      .then((raw) => {
+        if (!raw) return;
+        const saved = JSON.parse(raw);
+        setPrivacyHideLocation(!!saved.hideLocation);
+        setPrivacyHideLabels(!!saved.hideLabels);
+        setPrivacyShowAreaBadges(!!saved.showAreaNames);
+      })
+      .catch(() => {})
+      .finally(() => { privacyLoadedRef.current = true; });
+  }, []);
+  useEffect(() => {
+    if (!privacyLoadedRef.current) return;
+    AsyncStorageLib.setItem(MAP_DISPLAY_KEY, JSON.stringify({
+      hideLocation: privacyHideLocation, hideLabels: privacyHideLabels, showAreaNames: privacyShowAreaBadges,
+    })).catch(() => {});
+  }, [privacyHideLocation, privacyHideLabels, privacyShowAreaBadges]);
 
   // ── Run state ──
   const [isRunning, setIsRunning] = useState(false);
   const [isFinished, setIsFinished] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [starting, setStarting] = useState(false);
+  // 3, 2, 1 before the clock starts; null when no countdown is showing.
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const endCountdownRef = useRef<((go: boolean) => void) | null>(null);
+  // Live readings from the tracker, for the running screen.
+  const [isStill, setIsStill] = useState(false);
+  const [currentSpeedMps, setCurrentSpeedMps] = useState<number | null>(null);
+  const [gps, setGps] = useState<GpsSignal>('good');
   const [followMode, setFollowMode] = useState<FollowMode>('follow');
   // Explains, on the summary screen, why a run is being shown that the user did not just finish.
   const [summaryNotice, setSummaryNotice] = useState<string | null>(null);
@@ -136,15 +169,6 @@ export function RunScreen() {
   // a run starts finishing: a poll already in flight would otherwise read the cleared storage
   // and overwrite the finished run's distance with 0.
   const mirrorTrackerRef = useRef(false);
-
-  // Fallback subscription when background task is unavailable (e.g. strict permission model).
-  // watchPositionAsync drives processLocationUpdate directly into AsyncStorage so the poll loop
-  // can pick it up exactly the same way as the background task.
-  const fallbackSubRef = useRef<Location.LocationSubscription | null>(null);
-
-  // Area boundary tracking — alert user when they step outside the active area polygon.
-  const wasInsideAreaRef = useRef<boolean | null>(null);
-  const lastBoundaryAlertRef = useRef<number>(0);
 
   // ── Slide-up panel animation ──
   const panelNaturalHeightRef = useRef(0);
@@ -201,20 +225,22 @@ export function RunScreen() {
   })).current;
 
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  // Start to finish with standing still included (elapsedSeconds leaves that out under auto-pause).
+  const [totalSeconds, setTotalSeconds] = useState(0);
 
   const [simulatedLocation, setSimulatedLocation] = useState<Coordinate | null>(null);
   const [bearing, setBearing] = useState(0);
 
-  // ── Timer: counts up while running and not paused ──
+  // Keep the tracker's copy of the run options in step with the settings.
   useEffect(() => {
-    if (!isRunning || isPaused) return;
-    const timer = setInterval(() => setElapsedSeconds((s) => s + 1), 1000);
-    return () => clearInterval(timer);
-  }, [isRunning, isPaused]);
+    if (isRunning) setRunOptions({ autoPause: settings.autoPause, voice: settings.voiceEnabled, units: settings.units });
+  }, [isRunning, settings.autoPause, settings.voiceEnabled, settings.units]);
 
-  // ── Poll AsyncStorage every 2 s to sync UI with background task state ──
-  // The background task runs in a separate JS context and cannot update React state
-  // directly, so it writes to AsyncStorage. We read it here on a 2-second interval.
+  // ── Once a second, bring the screen up to date with the tracker ──
+  // The tracker handles GPS fixes outside React (it has to keep going with the screen off),
+  // so the screen reads its state rather than being told. The clock comes from there too: it
+  // is worked out from the run's start time, not by counting ticks — a counter that falls
+  // behind would show less time than the summary does at the end.
   useEffect(() => {
     if (!isRunning) return;
     const poll = setInterval(async () => {
@@ -229,9 +255,10 @@ export function RunScreen() {
         setBearing(calcBearing(trace[trace.length - 2], trace[trace.length - 1]));
       }
       setCoveredKm(state.coveredKm);
-      // The clock comes from the run's start time, not from counting ticks — a counter that
-      // falls behind would show less time than the summary does at the end.
       setElapsedSeconds(state.elapsedSeconds);
+      setIsStill(state.isStill);
+      setCurrentSpeedMps(state.currentSpeedMps);
+      setGps(state.gps);
 
       let samples = 0;
       for (const id in state.coverage) samples += state.coverage[id].length;
@@ -240,31 +267,13 @@ export function RunScreen() {
       if (samples !== seen.samples) setLiveCoverage(state.coverage);
       if (state.coloredIds.size !== seen.streets) setLiveColoredIds(state.coloredIds);
       lastSeenRef.current = { points: trace.length, samples, streets: state.coloredIds.size };
-
-      // ── Area boundary check ──
-      const area = activeAreaRef.current;
-      const lastPos = trace.length > 0 ? trace[trace.length - 1] : null;
-      if (area?.polygon && area.polygon.length >= 3 && lastPos) {
-        const inside = isPointInPolygon(lastPos, area.polygon);
-        const prev = wasInsideAreaRef.current;
-        wasInsideAreaRef.current = inside;
-
-        const now = Date.now();
-        const ALERT_COOLDOWN_MS = 30_000;
-        if (prev !== null && prev !== inside && now - lastBoundaryAlertRef.current > ALERT_COOLDOWN_MS) {
-          lastBoundaryAlertRef.current = now;
-          if (settingsRef.current.voiceEnabled) {
-            Speech.speak(inside ? 'Back in your area' : "You've left your area", { language: 'en', rate: 0.9 });
-          }
-        }
-      }
-    }, 2000);
+    }, 1000);
     return () => clearInterval(poll);
   }, [isRunning]);
 
   // ── Sync elapsed time when app returns to foreground ──
-  // The setInterval timer stops ticking while the screen is off.
-  // When the user comes back we recalculate from the stored start timestamp.
+  // Timers do not run reliably while the screen is off, so the clock is read again straight
+  // away when the user comes back instead of waiting for the next tick.
   useEffect(() => {
     if (!isRunning) return;
     const sub = AppState.addEventListener('change', async (state) => {
@@ -310,27 +319,9 @@ export function RunScreen() {
         } catch {}
       }
 
-      // "Allow all the time" makes screen-off tracking more reliable on some phones. Asked once;
-      // tracking still runs through the notification if the user says no.
-      let backgroundGranted = false;
-      try {
-        backgroundGranted = (await Location.getBackgroundPermissionsAsync()).granted;
-      } catch {
-        backgroundGranted = false;
-      }
-      if (!backgroundGranted && !(await AsyncStorageLib.getItem(BG_PERMISSION_ASKED_KEY))) {
-        await AsyncStorageLib.setItem(BG_PERMISSION_ASKED_KEY, 'true');
-        const choice = await ask(
-          'Track with the screen off',
-          'Roamer keeps recording your run while your screen is off. For the most reliable tracking, choose "Allow all the time" for location on the next screen.',
-          ['Not now', 'Continue'],
-        );
-        if (choice === 'Continue') {
-          try {
-            await Location.requestBackgroundPermissionsAsync();
-          } catch {}
-        }
-      }
+      // "Allow all the time" is not asked for: a run is started from this screen, and the
+      // tracking notification it starts keeps location coming with the screen off under the
+      // ordinary "While using the app" permission.
 
       // Shown once: some phones stop background apps unless battery use is unrestricted.
       if (!(await AsyncStorageLib.getItem(BATTERY_OPT_KEY))) {
@@ -346,10 +337,31 @@ export function RunScreen() {
         }
       }
 
+      if (!(await runCountdown())) return;
       await startRunCore();
     } finally {
       setStarting(false);
     }
+  }
+
+  // Shows 3, 2, 1. Resolves true when it runs out (or is tapped to skip), false if cancelled.
+  function runCountdown(): Promise<boolean> {
+    return new Promise((resolve) => {
+      let left = COUNTDOWN_FROM;
+      setCountdown(left);
+      const end = (go: boolean) => {
+        clearInterval(timer);
+        endCountdownRef.current = null;
+        setCountdown(null);
+        resolve(go);
+      };
+      const timer = setInterval(() => {
+        left -= 1;
+        if (left <= 0) end(true);
+        else setCountdown(left);
+      }, 1000);
+      endCountdownRef.current = end;
+    });
   }
 
   async function startRunCore() {
@@ -359,6 +371,10 @@ export function RunScreen() {
 
     setCoveredKm(0);
     setElapsedSeconds(0);
+    setTotalSeconds(0);
+    setIsStill(false);
+    setCurrentSpeedMps(null);
+    setGps('good');
     setSimulatedLocation(startCoord);
     setIsPaused(false);
     slideY.setValue(0);
@@ -369,28 +385,12 @@ export function RunScreen() {
     setLiveCoverage({});
     setLiveTrace([]);
     lastSeenRef.current = { points: -1, samples: -1, streets: -1 };
-    wasInsideAreaRef.current = null;
-    lastBoundaryAlertRef.current = 0;
 
     // Tracking must start even without an Area — otherwise no GPS trace is recorded
     // and the finished run has nothing to show or save.
     // The position on screen is offered as the start of the route; the tracker only takes it
     // if the phone is confident about it, and otherwise starts at its own first good fix.
-    const bgStarted = await startBackgroundTracking(area, { coord: startCoord, accuracyM: locationAccuracy });
-    if (!bgStarted) {
-      // Background task unavailable — fall back to watchPositionAsync.
-      // Each update writes to AsyncStorage via processLocationUpdate so the poll
-      // loop picks it up identically to the background task path.
-      fallbackSubRef.current = await Location.watchPositionAsync(
-        WATCH_OPTIONS,
-        (pos) => {
-          processLocationUpdate(
-            { latitude: pos.coords.latitude, longitude: pos.coords.longitude },
-            { accuracy: pos.coords.accuracy, timestamp: pos.timestamp, speed: pos.coords.speed },
-          );
-        },
-      );
-    }
+    await startBackgroundTracking(area, { coord: startCoord, accuracyM: locationAccuracy, clockLagMs: locationClockLagMs }, runOptions);
 
     mirrorTrackerRef.current = true;
     setIsRunning(true);
@@ -422,12 +422,14 @@ export function RunScreen() {
     setGpsTrace(state.gpsTrace);
     setCoveredKm(state.coveredKm);
     setElapsedSeconds(state.elapsedSeconds);
+    setTotalSeconds(state.totalSeconds);
     setLiveColoredIds(state.coloredIds);
     setLiveCoverage(state.coverage);
     await savePendingRun({
       gpsTrace: state.gpsTrace,
       coveredKm: state.coveredKm,
       elapsedSeconds: state.elapsedSeconds,
+      totalSeconds: state.totalSeconds,
       coloredIds: [...state.coloredIds],
       coverage: state.coverage,
       areaId,
@@ -441,10 +443,6 @@ export function RunScreen() {
 
   async function handleFinishRun() {
     mirrorTrackerRef.current = false;
-    fallbackSubRef.current?.remove();
-    fallbackSubRef.current = null;
-    wasInsideAreaRef.current = null;
-    lastBoundaryAlertRef.current = 0;
     await stopBackgroundTracking();
     // Read final state from AsyncStorage before clearing it
     const state = await readBgState();
@@ -472,6 +470,7 @@ export function RunScreen() {
         await restoreArea(unfinished.areaId);
         if (unfinished.trackingAlive) {
           // Location updates never stopped — put the running screen back as it was.
+          ensureTrackingService();
           const state = await readBgState();
           if (state.gpsTrace.length > 0) setSimulatedLocation(state.gpsTrace[state.gpsTrace.length - 1]);
           setCoveredKm(state.coveredKm);
@@ -480,6 +479,8 @@ export function RunScreen() {
           setLiveCoverage(state.coverage);
           setLiveTrace(state.gpsTrace);
           setIsPaused(state.isPaused);
+          setIsStill(state.isStill);
+          setGps(state.gps);
           mirrorTrackerRef.current = true;
           setIsRunning(true);
         } else {
@@ -498,6 +499,7 @@ export function RunScreen() {
       setGpsTrace(pending.gpsTrace);
       setCoveredKm(pending.coveredKm);
       setElapsedSeconds(pending.elapsedSeconds);
+      setTotalSeconds(pending.totalSeconds ?? pending.elapsedSeconds);
       setLiveColoredIds(new Set(pending.coloredIds));
       setLiveCoverage(pending.coverage ?? {});
       setSummaryNotice("This run wasn't saved last time. Save it or discard it.");
@@ -517,6 +519,7 @@ export function RunScreen() {
     setLiveTrace([]);
     setCoveredKm(0);
     setElapsedSeconds(0);
+    setTotalSeconds(0);
     setBearing(0);
     setFollowMode('follow');
     // The area's painted streets changed if the run was saved — show the fresh copy.
@@ -533,6 +536,7 @@ export function RunScreen() {
       <RunSummaryScreen
         coveredKm={coveredKm}
         elapsedSeconds={elapsedSeconds}
+        totalSeconds={totalSeconds}
         units={settings.units}
         onHome={leaveSummary}
         onDiscard={() => { discardGpsLog(); leaveSummary(); }}
@@ -548,6 +552,13 @@ export function RunScreen() {
   // Metres of street the run in progress has added to the area so far.
   const runPaintedM = isRunning && activeArea ? planRunPaint(activeArea, liveCoverage).paintedM : 0;
   const privacyOn = privacyHideLocation || privacyHideLabels || privacyShowAreaBadges;
+  // What the Start button would get right now: a fresh position, and how exact the phone says it is.
+  const gpsReady = locationIsLive && (locationAccuracy == null || locationAccuracy <= 35);
+  const gpsLine = !locationIsLive
+    ? 'Finding GPS…'
+    : gpsReady
+      ? `GPS ready${locationAccuracy != null ? ` · accurate to ${Math.max(1, Math.round(locationAccuracy))} m` : ''}`
+      : 'GPS is weak here — it usually settles after a few seconds under open sky';
   const outsideActiveArea =
     !!displayLocation && !!activeArea?.polygon && activeArea.polygon.length >= 3 &&
     !isPointInPolygon(displayLocation, activeArea.polygon);
@@ -665,6 +676,16 @@ export function RunScreen() {
               }
               return next;
             });
+            // The area's runs may have been deleted along with it.
+            refreshHistory();
+          }}
+          onUpdated={(area) => {
+            setAreas((prev) => prev.map((a) => (a.id === area.id ? area : a)));
+            setActiveArea((prev) => (prev?.id === area.id ? area : prev));
+          }}
+          onEditBoundary={(area) => {
+            setShowMyAreas(false);
+            setBoundaryEditArea(area);
           }}
           onMerge={async (areaA, areaB, newName) => {
             const merged = await mergeAreas(areaA, areaB, newName);
@@ -678,14 +699,20 @@ export function RunScreen() {
         />
 
         <CreateAreaModal
-          visible={showCreateArea}
+          visible={showCreateArea || !!boundaryEditArea}
           location={displayLocation ?? { latitude: 0, longitude: 0 }}
           existingAreas={areas}
-          onClose={() => setShowCreateArea(false)}
+          editArea={boundaryEditArea}
+          onClose={() => { setShowCreateArea(false); setBoundaryEditArea(null); }}
           onCreated={(area) => {
             setAreas((prev) => [area, ...prev.filter((a) => a.id !== area.id)]);
             selectArea(area);
             setShowCreateArea(false);
+          }}
+          onUpdated={(area) => {
+            setAreas((prev) => prev.map((a) => (a.id === area.id ? area : a)));
+            setActiveArea((prev) => (prev?.id === area.id ? area : prev));
+            setBoundaryEditArea(null);
           }}
         />
 
@@ -706,6 +733,9 @@ export function RunScreen() {
             areaName={activeArea?.name ?? null}
             paintedM={runPaintedM}
             completedCount={liveColoredIds.size}
+            currentSpeedMps={currentSpeedMps}
+            isStill={isStill}
+            gps={gps}
             onPause={handlePause}
             onResume={handleResume}
             onFinish={handleFinishRun}
@@ -764,6 +794,13 @@ export function RunScreen() {
             </Text>
           )}
 
+          {displayLocation && (
+            <View style={styles.gpsLine} testID="gps-status">
+              <View style={[styles.gpsLineDot, { backgroundColor: gpsReady ? '#43A047' : '#F9A825' }]} />
+              <Text style={styles.gpsLineText}>{gpsLine}</Text>
+            </View>
+          )}
+
           <TouchableOpacity
             style={[styles.startRunButton, (!displayLocation || starting) && styles.startRunButtonDim]}
             onPress={handleStartRun}
@@ -773,6 +810,22 @@ export function RunScreen() {
             <Text style={styles.startRunButtonText}>▶  Start Run</Text>
           </TouchableOpacity>
         </Animated.View>
+      )}
+
+      {/* 3, 2, 1 — tap anywhere to start straight away */}
+      {countdown !== null && (
+        <Pressable style={styles.countdownOverlay} onPress={() => endCountdownRef.current?.(true)} testID="countdown">
+          <Text style={styles.countdownNumber}>{countdown}</Text>
+          <Text style={styles.countdownHint}>Tap to start now</Text>
+          <TouchableOpacity
+            style={styles.countdownCancel}
+            onPress={() => endCountdownRef.current?.(false)}
+            activeOpacity={0.7}
+            testID="countdown-cancel"
+          >
+            <Text style={styles.countdownCancelText}>Cancel</Text>
+          </TouchableOpacity>
+        </Pressable>
       )}
     </View>
   );
@@ -881,6 +934,20 @@ const styles = StyleSheet.create({
   hintButton: { backgroundColor: '#1A1A1A', borderRadius: 12, paddingVertical: 12, alignItems: 'center' },
   hintButtonText: { color: '#fff', fontSize: 15, fontWeight: '700' },
   hintInline: { fontSize: 13, color: '#8D6E00', textAlign: 'center', lineHeight: 18 },
+  gpsLine: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: -4 },
+  gpsLineDot: { width: 8, height: 8, borderRadius: 4 },
+  gpsLineText: { fontSize: 12, color: '#616161', fontWeight: '600' },
+  countdownOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(13,27,42,0.88)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+  },
+  countdownNumber: { fontSize: 140, fontWeight: '800', color: '#fff', lineHeight: 160 },
+  countdownHint: { fontSize: 15, color: 'rgba(255,255,255,0.75)', fontWeight: '600' },
+  countdownCancel: { marginTop: 28, paddingVertical: 12, paddingHorizontal: 28, borderRadius: 24, borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.5)' },
+  countdownCancelText: { color: '#fff', fontSize: 15, fontWeight: '700' },
   startRunButton: {
     backgroundColor: '#4CAF50',
     paddingVertical: 16,
