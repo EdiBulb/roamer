@@ -40,3 +40,6 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# GPS logs pulled from a phone for replay — they show where you run
+__tests__/fixtures/gpslogs/

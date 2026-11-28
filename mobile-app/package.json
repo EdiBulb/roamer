@@ -15,7 +15,10 @@
     "check:e2e-flows": "node scripts/check-e2e-flows.mjs",
     "check:paint": "node scripts/check-paint-accuracy.mjs",
     "check:perf": "node scripts/perf-smoke.mjs",
-    "sim:route": "node scripts/sim-route.mjs"
+    "sim:route": "node scripts/sim-route.mjs",
+    "pull:gpslogs": "node scripts/pull-gps-logs.mjs",
+    "replay:gpslogs": "jest __tests__/sim/replayGpsLogs.test.ts",
+    "test:sim": "jest __tests__/sim/gpsAccuracy.test.ts"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.3",

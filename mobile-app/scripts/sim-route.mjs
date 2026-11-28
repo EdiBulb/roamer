@@ -6,6 +6,7 @@
 //   node scripts/sim-route.mjs --offset 8              the same route, 8 m off to the side (GPS error / sidewalk)
 //   node scripts/sim-route.mjs --speed 5 --jitter 6    faster, with ±6 m of random GPS noise
 //   node scripts/sim-route.mjs --jump 600              add one wild 600 m GPS jump half-way through
+//   node scripts/sim-route.mjs --route high-st --to 0.5   only the first half of the route (--from 0.5 for the second)
 //
 // Only works on an emulator (it uses the emulator console's "geo fix").
 import { adb, parseArgs, requireDevice, sleep } from './lib/adb.mjs';
@@ -27,7 +28,7 @@ const ROUTES = {
   'queen-st': [[-36.851, 174.7645], [-36.8447, 174.7667]],
 };
 
-const args = parseArgs({ route: 'block-loop', speed: '3.3', step: '10', offset: '0', jitter: '0', jump: '0' });
+const args = parseArgs({ route: 'block-loop', speed: '3.3', step: '10', offset: '0', jitter: '0', jump: '0', from: '0', to: '1' });
 const speed = Number(args.speed);     // metres per second
 const stepM = Number(args.step);      // metres between fixes
 const offsetM = Number(args.offset);  // metres to the left of the direction of travel
@@ -71,6 +72,12 @@ for (let i = 0; i < xy.length - 1; i++) {
   }
   carried = d - len;
 }
+
+// Only part of the route, e.g. --from 0 --to 0.5 for the first half.
+const firstIndex = Math.floor(points.length * Number(args.from));
+const lastIndex = Math.ceil(points.length * Number(args.to));
+points.splice(lastIndex);
+points.splice(0, firstIndex);
 
 const totalM = (points.length - 1) * stepM;
 console.log(`Route "${args.route}": ${points.length} GPS fixes over ~${totalM} m at ${speed} m/s (about ${Math.round(totalM / speed)} s).`);

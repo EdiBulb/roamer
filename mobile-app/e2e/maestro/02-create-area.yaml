@@ -12,11 +12,11 @@ name: Create an area
 - assertVisible:
     id: "map-legend"
 
-# Listed in My Areas with readable details (the radius used to show ten decimals).
+# Listed in My Areas with how much of its street length is painted.
 - tapOn:
     id: "my-areas-button"
 - assertVisible: "E2E Block"
-- assertVisible: "[0-9]+ streets · [0-9]+\\.[0-9] km radius"
+- assertVisible: "[0-9.]+ of [0-9.]+ km of streets"
 - assertNotVisible: ".*Merge.*"
 
 # Deleting asks first; cancelling keeps the area.

@@ -38,7 +38,7 @@ tags:
     speed: 4
 # The screen refreshes from the tracker every 2 seconds.
 - extendedWaitUntil:
-    visible: "[1-9][0-9]* streets? painted this run"
+    visible: "[0-9.]*[1-9][0-9.]* (m|km) of new street painted.*"
     timeout: 20000
 - tapOn:
     id: "pause-button"

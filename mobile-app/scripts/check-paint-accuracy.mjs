@@ -1,6 +1,6 @@
-// Checks, on a real install, that the streets a run painted are streets it actually went along.
-// Reads the newest saved run and its area straight from the app's storage and measures, for
-// every painted street, how much of it lies near the recorded route.
+// Checks, on a real install, that what a run painted is where the run actually went.
+// Reads saved runs and their areas straight from the app's storage and measures, for every
+// 10 m of street the run painted, whether the recorded route passes near it.
 //
 //   node scripts/check-paint-accuracy.mjs            newest run
 //   node scripts/check-paint-accuracy.mjs --all      every saved run
@@ -8,10 +8,9 @@
 // Needs a development build (the script reads the app's private files with "run-as").
 import { APP_ID, adb, adbBytes, parseArgs, requireDevice } from './lib/adb.mjs';
 
-const NEAR_M = 30;            // "near the route" — GPS tolerance plus half the gap between fixes
-const MAX_STRAY_SHARE = 0.15; // at most 15% of the painted length may be away from the route
-const MIN_STREET_SHARE = 0.4; // no longer street may be painted with under 40% of it near the route
-const LONG_STREET_M = 30;
+const NEAR_M = 30;            // "near the route" — matching tolerance plus half the gap between fixes
+const MAX_STRAY_SHARE = 0.1;  // at most 10% of the painted length may be away from the route
+const SAMPLE_SPACING_M = 10;  // must match SAMPLE_SPACING_M in src/services/matching.ts
 
 const args = parseArgs({ all: false });
 requireDevice();
@@ -42,11 +41,35 @@ if (runFiles.length === 0) {
 
 const R = 6371000;
 const rad = (d) => (d * Math.PI) / 180;
-function haversine(a, b) {
-  const dLat = rad(b.latitude - a.latitude);
-  const dLon = rad(b.longitude - a.longitude);
-  const x = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.latitude)) * Math.cos(rad(b.latitude)) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(x));
+
+// The same flat projection and street sampling as the app (src/utils/geo.ts, src/services/matching.ts),
+// so sample numbers in a run's coverage point at the same places here.
+function projector(refLat) {
+  const ky = R * rad(1);
+  const kx = ky * Math.cos(rad(refLat));
+  return (c) => [c.longitude * kx, c.latitude * ky];
+}
+
+function sampleLine(points) {
+  const out = [];
+  let sinceLast = 0;
+  for (let i = 0; i < points.length - 1; i++) {
+    const [ax, ay] = points[i], [bx, by] = points[i + 1];
+    const len = Math.hypot(bx - ax, by - ay);
+    if (len === 0) continue;
+    if (out.length === 0) out.push([ax, ay]);
+    let d = SAMPLE_SPACING_M - sinceLast;
+    while (d < len) {
+      out.push([ax + ((bx - ax) * d) / len, ay + ((by - ay) * d) / len]);
+      d += SAMPLE_SPACING_M;
+    }
+    sinceLast = len - (d - SAMPLE_SPACING_M);
+  }
+  const end = points[points.length - 1];
+  if (out.length === 0) return [end];
+  const last = out[out.length - 1];
+  if (Math.hypot(end[0] - last[0], end[1] - last[1]) > 0.5) out.push(end);
+  return out;
 }
 
 const areas = new Map();
@@ -59,61 +82,60 @@ function checkRun(file) {
   const run = readJson(`files/runs/${file}`);
   if (!run) return { ok: false, lines: [`${file}: could not be read`] };
   const label = `"${run.name}" (${(run.distanceKm * 1000).toFixed(0)} m, ${run.routeCoordinates.length} GPS fixes)`;
-  const painted = run.coloredSegmentIds ?? [];
-  if (!run.areaId || painted.length === 0) return { ok: true, lines: [`– ${label}: nothing painted, nothing to check`] };
+  if (!run.areaId) return { ok: true, lines: [`– ${label}: no area, nothing painted`] };
+  if (!run.coverage) return { ok: true, lines: [`– ${label}: saved by an older version (no record of what it covered), skipped`] };
   const area = loadArea(run.areaId);
   if (!area) return { ok: true, lines: [`– ${label}: its area was deleted, skipped`] };
 
-  const trace = run.routeCoordinates;
-  const lat0 = trace[0].latitude;
-  const kx = R * rad(1) * Math.cos(rad(lat0));
-  const ky = R * rad(1);
-  const T = trace.map((p) => [p.longitude * kx, p.latitude * ky]);
-  const distToRoute = (p) => {
-    const px = p.longitude * kx, py = p.latitude * ky;
+  const project = projector(area.center.latitude);
+  // The route as its unbroken stretches.
+  const stretches = [];
+  let current = [];
+  for (const p of run.routeCoordinates) {
+    if (p.gap && current.length) { stretches.push(current); current = []; }
+    current.push(project(p));
+  }
+  if (current.length) stretches.push(current);
+  const distToRoute = ([px, py]) => {
     let best = Infinity;
-    for (let i = 0; i < T.length - 1; i++) {
-      const [ax, ay] = T[i], [bx, by] = T[i + 1];
-      const dx = bx - ax, dy = by - ay;
-      const len2 = dx * dx + dy * dy;
-      const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
-      best = Math.min(best, Math.hypot(px - (ax + t * dx), py - (ay + t * dy)));
+    for (const s of stretches) {
+      if (s.length === 1) best = Math.min(best, Math.hypot(px - s[0][0], py - s[0][1]));
+      for (let i = 0; i < s.length - 1; i++) {
+        const [ax, ay] = s[i], [bx, by] = s[i + 1];
+        const dx = bx - ax, dy = by - ay;
+        const len2 = dx * dx + dy * dy;
+        const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+        best = Math.min(best, Math.hypot(px - (ax + t * dx), py - (ay + t * dy)));
+      }
     }
-    return T.length === 1 ? Math.hypot(px - T[0][0], py - T[0][1]) : best;
+    return best;
   };
 
   const byId = new Map(area.segments.map((s) => [s.id, s]));
-  let paintedLen = 0, nearLen = 0;
+  let painted = 0, stray = 0, streets = 0;
   const offenders = [];
-  for (const id of painted) {
+  for (const [id, hits] of Object.entries(run.coverage)) {
     const seg = byId.get(id);
-    if (!seg) continue;
-    let len = 0, near = 0;
-    for (let i = 0; i < seg.coordinates.length - 1; i++) {
-      const a = seg.coordinates[i], b = seg.coordinates[i + 1];
-      const pieceLen = haversine(a, b);
-      const pieces = Math.max(1, Math.round(pieceLen / 5));
-      for (let k = 0; k < pieces; k++) {
-        const t = (k + 0.5) / pieces;
-        const p = { latitude: a.latitude + (b.latitude - a.latitude) * t, longitude: a.longitude + (b.longitude - a.longitude) * t };
-        len += pieceLen / pieces;
-        if (distToRoute(p) <= NEAR_M) near += pieceLen / pieces;
-      }
+    if (!seg || hits.length === 0) continue;
+    streets++;
+    const samples = sampleLine(seg.coordinates.map(project));
+    let strayHere = 0;
+    for (const i of hits) {
+      if (!samples[i]) continue;
+      painted++;
+      if (distToRoute(samples[i]) > NEAR_M) { stray++; strayHere++; }
     }
-    paintedLen += len;
-    nearLen += near;
-    if (len >= LONG_STREET_M && near / len < MIN_STREET_SHARE) offenders.push({ id, len, share: near / len });
+    if (strayHere >= 3) offenders.push({ name: seg.name ?? id, metres: strayHere * SAMPLE_SPACING_M });
   }
 
-  const strayShare = paintedLen === 0 ? 0 : (paintedLen - nearLen) / paintedLen;
-  const ok = strayShare <= MAX_STRAY_SHARE && offenders.length === 0;
+  const strayShare = painted === 0 ? 0 : stray / painted;
+  const ok = strayShare <= MAX_STRAY_SHARE;
   const lines = [
-    `${ok ? '✓' : '✗'} ${label}: ${painted.length} streets painted, ${paintedLen.toFixed(0)} m; ` +
-      `${(strayShare * 100).toFixed(0)}% of that is away from the route (limit ${MAX_STRAY_SHARE * 100}%)`,
+    `${ok ? '✓' : '✗'} ${label}: painted about ${painted * SAMPLE_SPACING_M} m on ${streets} streets` +
+      (run.paintedM != null ? ` (${run.paintedM} m of it new)` : '') +
+      `; ${(strayShare * 100).toFixed(0)}% of that is away from the route (limit ${MAX_STRAY_SHARE * 100}%)`,
   ];
-  for (const o of offenders.slice(0, 5)) {
-    lines.push(`    street ${o.id}: ${o.len.toFixed(0)} m long, only ${(o.share * 100).toFixed(0)}% of it near the route`);
-  }
+  for (const o of offenders.slice(0, 5)) lines.push(`    ${o.name}: about ${o.metres} m painted away from the route`);
   return { ok, lines };
 }
 
@@ -125,7 +147,7 @@ for (const file of toCheck) {
   if (!ok) failed++;
 }
 if (failed) {
-  console.error(`\n${failed} run(s) painted streets they did not go along.`);
+  console.error(`\n${failed} run(s) painted streets away from where they went.`);
   process.exit(1);
 }
-console.log('\nPainted streets match the routes.');
+console.log('\nWhat was painted matches the routes.');

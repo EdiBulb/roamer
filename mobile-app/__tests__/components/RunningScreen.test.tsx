@@ -7,7 +7,8 @@ const baseProps = {
   isPaused: false,
   units: 'km' as const,
   areaName: 'City Centre',
-  paintedCount: 12,
+  paintedM: 420,
+  completedCount: 3,
   onPause: jest.fn(),
   onResume: jest.fn(),
   onFinish: jest.fn(),
@@ -33,15 +34,22 @@ describe('RunningScreen', () => {
     expect(screen.getByText('min/mi')).toBeTruthy();
   });
 
-  it('shows the area and how many streets this run has painted', async () => {
+  it('shows the area and what this run has painted so far', async () => {
     await render(<RunningScreen {...baseProps} />);
     expect(screen.getByText('City Centre')).toBeTruthy();
-    expect(screen.getByTestId('painted-count')).toHaveTextContent('12 streets painted this run');
+    expect(screen.getByTestId('painted-count')).toHaveTextContent('420 m of new street painted · 3 streets completed');
   });
 
-  it('says "1 street", not "1 streets"', async () => {
-    await render(<RunningScreen {...baseProps} paintedCount={1} />);
-    expect(screen.getByTestId('painted-count')).toHaveTextContent('1 street painted this run');
+  it('leaves out the street count until one is completed, and says "1 street"', async () => {
+    const view = await render(<RunningScreen {...baseProps} paintedM={35} completedCount={0} />);
+    expect(screen.getByTestId('painted-count')).toHaveTextContent('35 m of new street painted');
+    await view.rerender(<RunningScreen {...baseProps} paintedM={1250} completedCount={1} />);
+    expect(screen.getByTestId('painted-count')).toHaveTextContent('1.25 km of new street painted · 1 street completed');
+  });
+
+  it('shows the painted length in miles when the app is set to miles', async () => {
+    await render(<RunningScreen {...baseProps} units="miles" />);
+    expect(screen.getByTestId('painted-count')).toHaveTextContent('0.26 mi of new street painted · 3 streets completed');
   });
 
   it('explains that nothing is painted on a run without an area', async () => {

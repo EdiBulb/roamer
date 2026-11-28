@@ -1,46 +1,33 @@
 import {
-  CoverageMap, SHORT_SEGMENT_M, applyFix, lineLength, matchTraceToSegments, prepareLiveSegments, sampleLine,
+  COMPLETE_AT, MAX_JOIN_M, completeStreetIds, coverTrace, coveragePieces, isComplete, matchTraceToSegments,
+  mergeCoverage, paintedLengthM, prepareStreets, sampleLine,
 } from '../../src/services/matching';
-import { haversineM, makeProjector, polylineLengthM } from '../../src/utils/geo';
-import { Coordinate, RoadSegment } from '../../src/types';
+import { newTrackerState, trackFix } from '../../src/services/runTracker';
+import { haversineM, polylineLengthM } from '../../src/utils/geo';
+import { CoverageMap, RoadSegment, TracePoint } from '../../src/types';
 import { at, run, seededRandom, street } from '../helpers/geoTestUtils';
-
-const fixture = require('../fixtures/cityCentre.json') as {
-  segments: RoadSegment[];
-  traceQueenSt: Coordinate[];
-  traceBlockLoop: Coordinate[];
-  blockLoopStreetId: string;
-};
 
 // A small neighbourhood:
 //   main      200 m east–west street, described by just its two ends (as long straight streets are in OSM)
-//   sidewalk  runs alongside main, 8 m to the north
 //   cross     200 m north–south street crossing main at its middle
-//   stub      15 m connector at the crossing (a crosswalk-sized piece)
-//   far       parallel street 40 m north — too far to be the one being run
+//   stub      10 m connector at the crossing
+//   near      parallel street 12 m north (the other carriageway of the same road)
+//   far       parallel street 45 m north — a different street
 const main = street('main', [0, 0], [200, 0]);
-const sidewalk = street('sidewalk', [0, 8], [200, 8]);
 const cross = street('cross', [100, -100], [100, 100]);
-const stub = street('stub', [100, 0], [100, 15]);
-const far = street('far', [0, 40], [200, 40]);
-const town = [main, sidewalk, cross, stub, far];
+const stub = street('stub', [100, 0], [100, 10]);
+const near = street('near', [0, 12], [200, 12]);
+const far = street('far', [0, 45], [200, 45]);
+const town = [main, cross, stub, near, far];
+const REF_LAT = -36.85;
 
-// Paints a trace the way the app does while running: one GPS fix at a time.
-function paintLive(trace: Coordinate[], segments: RoadSegment[]): string[] {
-  const project = makeProjector(segments[0].coordinates[0].latitude);
-  const live = prepareLiveSegments(segments, project);
-  const coverage: CoverageMap = {};
-  const painted = new Set<string>();
-  let previous = null as ReturnType<typeof project> | null;
-  for (const fix of trace) {
-    const xy = project(fix);
-    applyFix(live, coverage, painted, xy, previous);
-    previous = xy;
-  }
-  return [...painted].sort();
-}
-
-const paintSaved = (trace: Coordinate[], segments: RoadSegment[]) => matchTraceToSegments(trace, segments).sort();
+const streetsOf = (segments: RoadSegment[]) => prepareStreets(segments, REF_LAT);
+const cover = (trace: TracePoint[], segments: RoadSegment[]) => coverTrace(streetsOf(segments), trace);
+// Share of a street's samples that a route covered.
+const share = (coverage: CoverageMap, segments: RoadSegment[], id: string) =>
+  (coverage[id]?.length ?? 0) / streetsOf(segments).byId.get(id)!.samples.length;
+const complete = (trace: TracePoint[], segments: RoadSegment[]) =>
+  completeStreetIds(streetsOf(segments), cover(trace, segments)).sort();
 
 describe('sampleLine', () => {
   it('puts a sample at both ends and every 10 m in between', () => {
@@ -50,14 +37,12 @@ describe('sampleLine', () => {
 
   it('keeps counting distance across corners', () => {
     const samples = sampleLine([{ x: 0, y: 0 }, { x: 15, y: 0 }, { x: 15, y: 15 }]);
-    // 30 m of street → samples at 0, 10, 20, 30 m along it
     expect(samples).toHaveLength(4);
     expect(samples[2]).toMatchObject({ x: 15, y: 5 });
   });
 
   it('records the direction of the street at each sample', () => {
-    const samples = sampleLine([{ x: 0, y: 0 }, { x: 0, y: 40 }]);
-    for (const s of samples) expect([s.tx, s.ty]).toEqual([0, 1]);
+    for (const s of sampleLine([{ x: 0, y: 0 }, { x: 0, y: 40 }])) expect([s.tx, s.ty]).toEqual([0, 1]);
   });
 
   it('returns a single sample for a street whose points all coincide', () => {
@@ -65,70 +50,171 @@ describe('sampleLine', () => {
   });
 });
 
-describe.each([
-  ['when the run is saved', paintSaved],
-  ['live, fix by fix', paintLive],
-])('painting streets %s', (_name, paint) => {
-  it('paints the street that was run, and the sidewalk beside it', () => {
-    const painted = paint(run([[0, 0], [200, 0]]), town);
-    expect(painted).toContain('main');
-    expect(painted).toContain('sidewalk');
+describe('what a run paints', () => {
+  it('paints the street that was run, from end to end', () => {
+    const coverage = cover(run([[0, 0], [200, 0]]), town);
+    expect(share(coverage, town, 'main')).toBe(1);
+    expect(complete(run([[0, 0], [200, 0]]), town)).toContain('main');
+  });
+
+  it('paints exactly as far as the runner went', () => {
+    // 80 m along a 200 m street: 8 of the 21 samples, plus the 20 m the tolerance reaches ahead.
+    const coverage = cover(run([[0, 0], [80, 0]]), [main]);
+    const hits = [...coverage.main].sort((a, b) => a - b);
+    expect(hits[0]).toBe(0);
+    expect(hits[hits.length - 1]).toBe(10); // the sample at 100 m
+    expect(hits).toHaveLength(11);
+    expect(complete(run([[0, 0], [80, 0]]), [main])).toEqual([]);
   });
 
   it('does not paint a street that was only crossed at an intersection', () => {
-    const painted = paint(run([[0, 0], [200, 0]]), town);
-    expect(painted).not.toContain('cross');
+    const coverage = cover(run([[0, 0], [200, 0]]), town);
+    expect(coverage.cross).toBeUndefined();
   });
 
-  it('does not paint a parallel street 40 m away', () => {
-    expect(paint(run([[0, 0], [200, 0]]), town)).not.toContain('far');
+  it('paints the other carriageway 12 m away, but not a different street 45 m away', () => {
+    const coverage = cover(run([[0, 0], [200, 0]]), town);
+    expect(share(coverage, town, 'near')).toBe(1);
+    expect(coverage.far).toBeUndefined();
   });
 
-  it('paints a crosswalk-sized piece when the runner passes right by it', () => {
-    expect(paint(run([[0, 0], [200, 0]]), town)).toContain('stub');
+  it('paints a very short connector when the runner passes right by it', () => {
+    expect(complete(run([[0, 0], [200, 0]]), town)).toContain('stub');
   });
 
   it('paints the cross street when that is the one being run', () => {
-    const painted = paint(run([[100, -100], [100, 100]]), town);
-    expect(painted).toContain('cross');
-    expect(painted).not.toContain('main');
+    const coverage = cover(run([[100, -100], [100, 100]]), town);
+    expect(share(coverage, town, 'cross')).toBe(1);
+    expect(coverage.main).toBeUndefined();
   });
 
-  it('still paints the street when GPS is 8 m off to the side', () => {
-    expect(paint(run([[0, -8], [200, -8]]), [main])).toEqual(['main']);
+  it('paints both streets when the run turns the corner', () => {
+    const coverage = cover(run([[0, 0], [100, 0], [100, 100]]), town);
+    // main is covered up to the corner (and the tolerance beyond it); cross from the corner on.
+    expect(share(coverage, town, 'main')).toBeGreaterThan(0.5);
+    expect(share(coverage, town, 'main')).toBeLessThan(0.7);
+    expect(share(coverage, town, 'cross')).toBeGreaterThanOrEqual(0.45);
+  });
+
+  it('still paints the street when GPS is 12 m off to the side', () => {
+    expect(share(cover(run([[0, -12], [200, -12]]), [main]), [main], 'main')).toBe(1);
   });
 
   it('does not paint the street when the runner is 30 m away from it', () => {
-    expect(paint(run([[0, 30], [200, 30]]), [main])).toEqual([]);
-  });
-
-  it('needs most of the street: 40% is not enough, 70% is', () => {
-    expect(paint(run([[0, 0], [80, 0]]), [main])).toEqual([]);
-    expect(paint(run([[0, 0], [140, 0]]), [main])).toEqual(['main']);
+    expect(cover(run([[0, 30], [200, 30]]), [main])).toEqual({});
   });
 
   it('does not paint a long street for standing at one end of it', () => {
     const standing = Array.from({ length: 20 }, () => at(0, 0));
-    expect(paint(standing, [main])).toEqual([]);
+    expect(cover(standing, [main])).toEqual({});
   });
 
-  it('does not bridge a GPS jump: two fixes 200 m apart paint nothing in between', () => {
-    expect(paint([at(0, 0), at(200, 0)], [main])).toEqual([]);
+  it('paints nothing for an empty route', () => {
+    expect(cover([], town)).toEqual({});
   });
 
-  it('counts a street run in two visits', () => {
-    // First half, a detour far away, then the second half.
-    const trace = [...run([[0, 0], [100, 0]]), ...run([[100, 300], [100, 400]]), ...run([[100, 0], [200, 0]])];
-    expect(paint(trace, [main])).toEqual(['main']);
-  });
-
-  it('paints nothing for an empty trace', () => {
-    expect(paint([], town)).toEqual([]);
+  it('gives a four-lane road more room than an ordinary street', () => {
+    const ordinary = street('ordinary', [0, 0], [200, 0]);
+    const wide: RoadSegment = { ...street('wide', [0, 0], [200, 0]), wide: true };
+    const footpath = run([[0, 24], [200, 24]]); // 24 m from the centre line
+    expect(cover(footpath, [ordinary])).toEqual({});
+    expect(share(cover(footpath, [wide]), [wide], 'wide')).toBe(1);
   });
 });
 
-describe('live painting and saved painting agree', () => {
-  it('gives the same streets for 40 random runs around a street grid', () => {
+describe('breaks in the route', () => {
+  it('joins fixes up to 150 m apart (GPS lost for a short stretch) and paints in between', () => {
+    const trace = [at(0, 0), at(10, 0), at(20, 0), at(150, 0), at(160, 0)];
+    expect(share(cover(trace, [main]), [main], 'main')).toBeGreaterThan(0.8);
+  });
+
+  it('does not join fixes further apart than that', () => {
+    const longStreet = street('long', [0, 0], [600, 0]);
+    const trace = [at(0, 0), at(10, 0), at(20, 0), at(20 + MAX_JOIN_M + 30, 0), at(20 + MAX_JOIN_M + 40, 0)];
+    const hits = cover(trace, [longStreet]).long;
+    // Nothing between 40 m and 180 m along the street.
+    expect(hits.filter((i) => i >= 5 && i <= 17)).toEqual([]);
+  });
+
+  it('does not paint across a pause, even when the two ends are close', () => {
+    // Paused at 40 m, resumed at 120 m: the 80 m in between was not run.
+    const trace: TracePoint[] = [...run([[0, 0], [40, 0]]), { ...at(120, 0), gap: true }, ...run([[130, 0], [200, 0]])];
+    const hits = cover(trace, [main]).main;
+    expect(hits).not.toContain(8);  // 80 m
+    expect(hits).toContain(2);
+    expect(hits).toContain(16);
+  });
+});
+
+describe('completing a street', () => {
+  const streets = streetsOf([main]);
+  const mainStreet = streets.byId.get('main')!;
+
+  it(`counts a street as complete at ${COMPLETE_AT * 100}% of its length`, () => {
+    const upTo = (n: number) => Array.from({ length: n }, (_, i) => i);
+    expect(isComplete(mainStreet, upTo(16))).toBe(false); // 16 of 21 samples = 76%
+    expect(isComplete(mainStreet, upTo(17))).toBe(true);  // 81%
+    expect(isComplete(mainStreet, undefined)).toBe(false);
+  });
+
+  it('counts a partly-run street for the part that was run', () => {
+    expect(paintedLengthM(mainStreet, [0, 1, 2, 3, 4, 5, 6])).toBeCloseTo(200 / 3, 0);
+    expect(paintedLengthM(mainStreet, Array.from({ length: 18 }, (_, i) => i))).toBeCloseTo(200, 0);
+    expect(paintedLengthM(mainStreet, undefined)).toBe(0);
+  });
+
+  it('adds up two runs that each covered half the street', () => {
+    const first = cover(run([[0, 0], [90, 0]]), [main]);
+    const second = cover(run([[200, 0], [110, 0]]), [main]);
+    expect(isComplete(mainStreet, first.main)).toBe(false);
+    expect(isComplete(mainStreet, second.main)).toBe(false);
+    expect(isComplete(mainStreet, mergeCoverage(first, second).main)).toBe(true);
+  });
+
+  it('merging never loses or duplicates samples', () => {
+    const merged = mergeCoverage({ a: [0, 1, 2], b: [5] }, { a: [2, 3], c: [0] });
+    expect(merged.a.sort()).toEqual([0, 1, 2, 3]);
+    expect(merged.b).toEqual([5]);
+    expect(merged.c).toEqual([0]);
+  });
+
+  it('matchTraceToSegments lists the streets a route ran end to end', () => {
+    expect(matchTraceToSegments(run([[0, 0], [200, 0]]), [main, cross, far]).sort()).toEqual(['main']);
+  });
+});
+
+describe('drawing partly-run streets', () => {
+  const streets = streetsOf([main]);
+
+  it('draws one line for one stretch, as long as the part that was run', () => {
+    const pieces = coveragePieces(streets, { main: [0, 1, 2, 3, 4] });
+    expect(pieces).toHaveLength(1);
+    expect(polylineLengthM(pieces[0])).toBeCloseTo(45, 0); // 0–40 m plus half a spacing beyond
+    expect(haversineM(pieces[0][0], at(0, 0))).toBeLessThan(0.5);
+  });
+
+  it('draws separate lines for separate stretches', () => {
+    const pieces = coveragePieces(streets, { main: [0, 1, 2, 10, 11, 20] });
+    expect(pieces).toHaveLength(3);
+  });
+
+  it('follows the bends of the street', () => {
+    const bent = street('bent', [0, 0], [50, 0], [50, 50]);
+    const prepared = streetsOf([bent]);
+    const pieces = coveragePieces(prepared, { bent: prepared.byId.get('bent')!.samples.map((_, i) => i) });
+    expect(pieces).toHaveLength(1);
+    expect(polylineLengthM(pieces[0])).toBeCloseTo(100, 0);
+    expect(pieces[0].some((p) => haversineM(p, at(50, 0)) < 0.5)).toBe(true); // the corner is kept
+  });
+
+  it('leaves out streets the caller says to skip, and unknown ids', () => {
+    expect(coveragePieces(streets, { main: [0, 1], gone: [0] }, (id) => id === 'main')).toEqual([]);
+    expect(coveragePieces(streets, undefined)).toEqual([]);
+  });
+});
+
+describe('painting live, fix by fix, gives the same result as the whole route at once', () => {
+  it('for 40 random runs around a street grid, with GPS noise and pauses', () => {
     // 5 × 5 grid of 100 m blocks, each block edge its own street.
     const grid: RoadSegment[] = [];
     for (let i = 0; i <= 5; i++) {
@@ -137,9 +223,9 @@ describe('live painting and saved painting agree', () => {
         grid.push(street(`v${i}_${j}`, [i * 100, j * 100], [i * 100, (j + 1) * 100]));
       }
     }
+    const streets = streetsOf(grid);
     const random = seededRandom(42);
     for (let n = 0; n < 40; n++) {
-      // A walk between random grid corners, with a few metres of GPS noise on every fix.
       const corners: [number, number][] = [];
       let x = Math.floor(random() * 6) * 100;
       let y = Math.floor(random() * 6) * 100;
@@ -153,104 +239,45 @@ describe('live painting and saved painting agree', () => {
         latitude: c.latitude + (random() - 0.5) * 0.00008,   // ± ~4.5 m
         longitude: c.longitude + (random() - 0.5) * 0.0001,
       }));
-      expect(paintLive(noisy, grid)).toEqual(paintSaved(noisy, grid));
+
+      // Live: through the tracker, one fix every 3 s with good reported accuracy.
+      const state = newTrackerState();
+      const area = { streets, done: new Set<string>(), prior: {} };
+      noisy.forEach((coord, i) => trackFix(state, { coord, timeMs: 1_800_000_000_000 + i * 3000, accuracyM: 4 }, area));
+
+      // Whole route: from the route the tracker recorded.
+      const again = coverTrace(streets, state.trace);
+      const sorted = (c: CoverageMap) => Object.fromEntries(Object.keys(c).sort().map((id) => [id, [...c[id]].sort((a, b) => a - b)]));
+      expect(sorted(state.coverage)).toEqual(sorted(again));
     }
-  });
-});
-
-describe('real streets: Auckland city centre (1,150 OSM streets)', () => {
-  const byId = new Map(fixture.segments.map((s) => [s.id, s]));
-
-  // Share of a street's length that lies within `withinM` of the run.
-  function shareNearTrace(seg: RoadSegment, trace: Coordinate[], withinM: number): number {
-    let near = 0;
-    let total = 0;
-    for (let i = 0; i < seg.coordinates.length - 1; i++) {
-      const a = seg.coordinates[i];
-      const b = seg.coordinates[i + 1];
-      const len = haversineM(a, b);
-      const pieces = Math.max(1, Math.round(len / 5));
-      for (let k = 0; k < pieces; k++) {
-        const t = (k + 0.5) / pieces;
-        const p = { latitude: a.latitude + (b.latitude - a.latitude) * t, longitude: a.longitude + (b.longitude - a.longitude) * t };
-        total += len / pieces;
-        if (trace.some((fix) => haversineM(fix, p) <= withinM)) near += len / pieces;
-      }
-    }
-    return total === 0 ? 1 : near / total;
-  }
-
-  it('paints the block that was run around St Patrick’s', () => {
-    const painted = matchTraceToSegments(fixture.traceBlockLoop, fixture.segments);
-    expect(painted).toContain(fixture.blockLoopStreetId);
-  });
-
-  it('only paints streets the run actually went along', () => {
-    const painted = matchTraceToSegments(fixture.traceBlockLoop, fixture.segments);
-    expect(painted.length).toBeGreaterThan(10);
-    for (const id of painted) {
-      // At least half of every painted street is within 30 m of a recorded GPS fix.
-      expect(shareNearTrace(byId.get(id)!, fixture.traceBlockLoop, 30)).toBeGreaterThanOrEqual(0.5);
-    }
-  });
-
-  it('paints far less street than the old "any point within 20 m" rule did', () => {
-    const painted = matchTraceToSegments(fixture.traceBlockLoop, fixture.segments);
-    const paintedLength = painted.reduce((sum, id) => sum + polylineLengthM(byId.get(id)!.coordinates), 0);
-    const runLength = polylineLengthM(fixture.traceBlockLoop);
-    // Streets on both sides of the road count, so some multiple of the run is expected — but
-    // the old rule painted whole cross streets and reached well over 3× on this route.
-    expect(paintedLength / runLength).toBeLessThan(4);
-  });
-
-  it('stays honest on a sparse trace (fixes up to 90 m apart)', () => {
-    // On this recording the old rule painted 59 streets, a third of them barely touched.
-    const project = makeProjector(fixture.traceQueenSt[0].latitude);
-    const painted = matchTraceToSegments(fixture.traceQueenSt, fixture.segments);
-    expect(painted.length).toBeLessThan(59);
-    for (const id of painted) {
-      const seg = byId.get(id)!;
-      if (lineLength(seg.coordinates.map(project)) < SHORT_SEGMENT_M) continue; // short pieces only need a pass nearby
-      // Fixes can be 60 m apart and still be joined, so a street along the path is at most ~45 m from a fix.
-      expect(shareNearTrace(seg, fixture.traceQueenSt, 45)).toBeGreaterThanOrEqual(0.5);
-    }
-  });
-
-  it('live painting matches saved painting on the real trace', () => {
-    expect(paintLive(fixture.traceBlockLoop, fixture.segments)).toEqual(paintSaved(fixture.traceBlockLoop, fixture.segments));
   });
 });
 
 describe('speed (the app must stay responsive during and after a run)', () => {
-  // A long run: 2,000 fixes zig-zagging through the fixture's streets.
-  const longTrace: Coordinate[] = [];
-  const random = seededRandom(7);
-  for (let i = 0; longTrace.length < 2000; i++) {
-    const seg = fixture.segments[Math.floor(random() * fixture.segments.length)];
-    for (const c of seg.coordinates) longTrace.push(c);
+  // 1,500 streets and a 4,000-fix route through them.
+  const many: RoadSegment[] = [];
+  for (let i = 0; i < 30; i++) for (let j = 0; j < 25; j++) {
+    many.push(street(`h${i}_${j}`, [j * 80, i * 80], [(j + 1) * 80, i * 80]));
+    many.push(street(`v${i}_${j}`, [i * 80, j * 80], [i * 80, (j + 1) * 80]));
   }
+  const corners: [number, number][] = [];
+  for (let i = 0; i < 20; i++) corners.push([0, i * 80], [2000, i * 80]);
+  const longRoute = run(corners).slice(0, 4000);
 
-  it('matches a 2,000-fix run against 1,150 streets in well under two seconds', () => {
+  it('matches a 4,000-fix run against 1,500 streets in well under two seconds', () => {
+    const streets = prepareStreets(many, REF_LAT);
     const started = Date.now();
-    matchTraceToSegments(longTrace.slice(0, 2000), fixture.segments);
+    const coverage = coverTrace(streets, longRoute);
     expect(Date.now() - started).toBeLessThan(2000);
+    expect(Object.keys(coverage).length).toBeGreaterThan(100);
   });
 
-  it('handles one live GPS fix in a few milliseconds on average', () => {
-    const project = makeProjector(fixture.segments[0].coordinates[0].latitude);
-    const live = prepareLiveSegments(fixture.segments, project);
-    const coverage: CoverageMap = {};
-    const painted = new Set<string>();
-    const fixes = fixture.traceBlockLoop.map(project);
+  it('handles one live GPS fix in a couple of milliseconds on average', () => {
+    const streets = prepareStreets(many, REF_LAT);
+    const state = newTrackerState();
+    const area = { streets, done: new Set<string>(), prior: {} };
     const started = Date.now();
-    for (let round = 0; round < 20; round++) {
-      let previous = null as (typeof fixes)[number] | null;
-      for (const fix of fixes) {
-        applyFix(live, coverage, painted, fix, previous);
-        previous = fix;
-      }
-    }
-    const perFixMs = (Date.now() - started) / (20 * fixes.length);
-    expect(perFixMs).toBeLessThan(10);
+    longRoute.slice(0, 1000).forEach((coord, i) => trackFix(state, { coord, timeMs: i * 3000, accuracyM: 4 }, area));
+    expect((Date.now() - started) / 1000).toBeLessThan(5);
   });
 });

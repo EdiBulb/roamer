@@ -11,7 +11,7 @@ name: History - note and delete
 - tapOn:
     id: "run-card"
 - assertVisible: ".*E2E Block.*"
-- assertVisible: "[1-9][0-9]* streets? painted on this run"
+- assertVisible: ".*[0-9.]+ (m|km) of new street painted.*"
 
 # Type a note and leave with the close button, without pressing Save Note.
 - tapOn: "How did this run feel.*"

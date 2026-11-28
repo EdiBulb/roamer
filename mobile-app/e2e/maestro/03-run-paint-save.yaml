@@ -13,7 +13,7 @@ name: Run, paint streets, save
 - assertTrue: ${maestro.copiedText >= 0.25 && maestro.copiedText <= 0.55}
 - assertVisible:
     id: "area-progress"
-- assertVisible: "[1-9][0-9]* new streets? painted"
+- assertVisible: ".*[0-9.]+ (m|km) of new street painted.*"
 - assertVisible: "Discard run"
 
 - runFlow: subflows/save-run.yaml
@@ -21,13 +21,13 @@ name: Run, paint streets, save
 # History shows the run with its area and painted streets.
 - assertVisible: "1 run recorded"
 - assertVisible: ".*E2E Block.*"
-- assertVisible: "[1-9][0-9]* streets?"
+- assertVisible: "\\+[0-9.]+ (m|km)"
 
 # The area's progress moved off 0%.
 - tapOn:
     id: "tab-journey"
 - extendedWaitUntil:
-    visible: ".*E2E Block · [1-9][0-9]*% explored.*"
+    visible: ".*E2E Block · (?!0%)[0-9.]+% explored.*"
     timeout: 30000
 
 # Trail counts it.

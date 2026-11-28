@@ -98,9 +98,14 @@ describe('RunCard', () => {
     expect(screen.getByText('min/mi')).toBeTruthy();
   });
 
-  it('shows the area and the streets painted', async () => {
-    await render(<RunCard record={record} units="km" areaName="City Centre" />);
+  it('shows the area and how much new street the run painted', async () => {
+    await render(<RunCard record={{ ...record, paintedM: 420 }} units="km" areaName="City Centre" />);
     expect(screen.getByText(/City Centre/)).toBeTruthy();
+    expect(screen.getByText('+420 m')).toBeTruthy();
+  });
+
+  it('falls back to the street count for runs saved by older versions', async () => {
+    await render(<RunCard record={record} units="km" />);
     expect(screen.getByText('1 street')).toBeTruthy();
   });
 
@@ -112,7 +117,7 @@ describe('RunCard', () => {
   });
 
   it('still renders a run that painted nothing and has no area', async () => {
-    await render(<RunCard record={{ ...record, areaId: undefined, coloredSegmentIds: [] }} units="km" />);
+    await render(<RunCard record={{ ...record, areaId: undefined, coloredSegmentIds: [], paintedM: 0 }} units="km" />);
     expect(screen.getByText('Saturday Morning Run')).toBeTruthy();
     expect(screen.queryByText(/street/)).toBeNull();
   });
