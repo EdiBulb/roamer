@@ -12,7 +12,6 @@ import { RunningScreen } from '../components/RunningScreen';
 import { RunSummaryScreen } from '../components/RunSummaryScreen';
 import { Area, Coordinate } from '../types';
 import { useSettings } from '../hooks/useSettings';
-import { useTutorial } from '../contexts/TutorialContext';
 import { useRunHistory } from '../hooks/useRunHistory';
 import { CreateAreaModal } from '../components/CreateAreaModal';
 import { MyAreasSheet } from '../components/MyAreasSheet';
@@ -50,7 +49,6 @@ function calcBearing(a: Coordinate, b: Coordinate): number {
 
 export function RunScreen() {
   const insets = useSafeAreaInsets();
-  const { advance, isActive } = useTutorial();
   const { settings } = useSettings();
   const { history, refresh: refreshHistory } = useRunHistory();
 
@@ -589,7 +587,7 @@ export function RunScreen() {
           </View>
           <TouchableOpacity
             style={styles.startRunButton}
-            onPress={() => { handleStartRun(); if (isActive) advance(3); }}
+            onPress={handleStartRun}
             activeOpacity={0.8}
           >
             <Text style={styles.startRunButtonText}>▶  Start Run</Text>
