@@ -5,6 +5,7 @@ import { Area } from '../types';
 import { deleteArea, renameArea, areAreasAdjacent } from '../services/areaStorage';
 import { MergeLoadingWebView } from './MergeLoadingWebView';
 import { COLOR_NEW } from '../constants';
+import { areaPercent, areaProgress, formatPercent, isConquered as isAreaConquered } from '../utils/stats';
 
 interface Props {
   visible: boolean;
@@ -47,10 +48,7 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
   const [merging, setMerging] = useState(false);
   const [mergeFailed, setMergeFailed] = useState(false);
 
-  const conqueredAreas = areas.filter(a => {
-    const pct = (a.coloredSegmentIds.length / Math.max(a.segments.length, 1)) * 100;
-    return pct >= 80;
-  });
+  const conqueredAreas = areas.filter((a) => isAreaConquered(a));
 
   function handleMergeModeToggle() {
     setMergeMode(m => !m);
@@ -129,9 +127,7 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
     );
   }
 
-  const levelModalPct = levelModalArea
-    ? Math.round((levelModalArea.coloredSegmentIds.length / Math.max(levelModalArea.segments.length, 1)) * 100)
-    : 0;
+  const levelModalPct = levelModalArea ? areaPercent(levelModalArea) : 0;
   const currentLevel = levelModalArea ? getAreaLevel(levelModalPct) : null;
 
   return (
@@ -167,12 +163,11 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
               <Text style={styles.empty}>No areas yet. Create one to start collecting streets.</Text>
             ) : (
               (mergeMode ? conqueredAreas : areas).map((area) => {
-                const pct = Math.round(
-                  (area.coloredSegmentIds.length / Math.max(area.segments.length, 1)) * 100,
-                );
+                const progress = areaProgress(area);
+                const pct = areaPercent(area);
                 const level = getAreaLevel(pct);
                 const isActive = area.id === activeAreaId;
-                const isConquered = pct >= 80;
+                const isConquered = isAreaConquered(area);
                 const isSelected = selectedForMerge.some(a => a.id === area.id);
                 const dimmed = mergeMode && !isConquered;
                 return (
@@ -200,7 +195,7 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
                       <Text style={[styles.areaName, isActive && !mergeMode && styles.areaNameActive, isSelected && styles.areaNameSelected]}>
                         {area.conquered ? '🚩 ' : ''}{area.name}
                       </Text>
-                      <Text style={styles.areaMeta}>{area.segments.length} streets · {Number(area.radiusKm).toFixed(1)} km radius</Text>
+                      <Text style={styles.areaMeta}>{(progress.paintedM / 1000).toFixed(1)} of {(progress.totalM / 1000).toFixed(1)} km of streets</Text>
                       <TouchableOpacity
                         style={[styles.levelChip, { borderColor: level.color }]}
                         onPress={() => { if (!mergeMode) setLevelModalArea(area); }}
@@ -213,7 +208,7 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
                       </TouchableOpacity>
                     </View>
                     <View style={styles.areaCardRight}>
-                      <Text style={[styles.areaPct, isActive && !mergeMode && styles.areaPctActive, isSelected && styles.areaPctSelected]}>{pct}%</Text>
+                      <Text style={[styles.areaPct, isActive && !mergeMode && styles.areaPctActive, isSelected && styles.areaPctSelected]}>{formatPercent(progress.fraction)}</Text>
                       {isSelected && <Text style={styles.checkmark}>✓</Text>}
                       {isActive && !mergeMode && !isSelected && <View style={styles.activeDot} />}
                     </View>

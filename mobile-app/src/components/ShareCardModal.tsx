@@ -7,15 +7,18 @@ import * as MediaLibrary from 'expo-media-library';
 import * as Sharing from 'expo-sharing';
 
 import { MAPBOX_TOKEN, COLOR_NEW } from '../constants';
-import { Area, Badge } from '../types';
+import { Area, Badge, CoverageMap } from '../types';
+import { areaProgress, formatPercent } from '../utils/stats';
 import { buildShareMapUrl } from '../utils/staticMap';
-import { Units, distanceUnit, formatDistance } from '../utils/format';
+import { Units, distanceUnit, formatDistance, formatStreetLength } from '../utils/format';
 
 interface Props {
   visible: boolean;
   onClose: () => void;
   area: Area;
+  // Streets this run completed, and everything it covered.
   todayColoredIds: string[];
+  runCoverage?: CoverageMap;
   coveredKm: number;
   units: Units;
   earnedBadge?: Badge | null;
@@ -25,7 +28,7 @@ const CARD_W = 300;
 const CARD_H = Math.round(CARD_W * 16 / 9); // 533
 const MAP_H = Math.round(CARD_H * 0.55);    // 293
 
-export function ShareCardModal({ visible, onClose, area, todayColoredIds, coveredKm, units, earnedBadge }: Props) {
+export function ShareCardModal({ visible, onClose, area, todayColoredIds, runCoverage, coveredKm, units, earnedBadge }: Props) {
   const cardRef = useRef<View>(null);
   const [busy, setBusy] = useState(false);
   const insets = useSafeAreaInsets();
@@ -33,19 +36,17 @@ export function ShareCardModal({ visible, onClose, area, todayColoredIds, covere
   const todayIdSet = useMemo(() => new Set(todayColoredIds), [todayColoredIds]);
   const existingSet = useMemo(() => new Set(area.coloredSegmentIds), [area]);
 
+  // `area` is the area as it was before this run; what the run added comes in separately.
+  const before = useMemo(() => areaProgress(area), [area]);
+  const after = useMemo(() => areaProgress(area, runCoverage), [area, runCoverage]);
   const totalExplored = useMemo(
     () => new Set([...area.coloredSegmentIds, ...todayColoredIds]).size,
     [area, todayColoredIds],
   );
-
-  const totalSegments = area.segments.length;
-  const pct = totalSegments > 0 ? Math.round((totalExplored / totalSegments) * 100) : 0;
-  const newToday = useMemo(
-    () => todayColoredIds.filter(id => !existingSet.has(id)).length,
-    [todayColoredIds, existingSet],
-  );
-  const existingPct = totalSegments > 0 ? Math.round(((totalExplored - newToday) / totalSegments) * 100) : 0;
+  const pct = Math.floor(after.fraction * 100 + 1e-9);
+  const existingPct = Math.floor(before.fraction * 100 + 1e-9);
   const todayPct = Math.max(pct - existingPct, 0);
+  const newM = Math.max(0, after.paintedM - before.paintedM);
 
   const mapUrl = useMemo(
     () => buildShareMapUrl(area.segments, existingSet, todayIdSet, { token: MAPBOX_TOKEN }),
@@ -142,11 +143,11 @@ export function ShareCardModal({ visible, onClose, area, todayColoredIds, covere
             <View style={styles.body}>
               <View>
                 <Text style={styles.areaLabel}>{area.name.toUpperCase()}</Text>
-                <Text style={styles.countText}>{totalExplored} streets{'\n'}explored</Text>
+                <Text style={styles.countText}>{formatStreetLength(after.paintedM, units)}{'\n'}of streets explored</Text>
 
                 <View style={styles.progressRow}>
-                  <Text style={styles.progressLabel}>{pct}% of area completed</Text>
-                  {newToday > 0 && <Text style={styles.newTodayLabel}>+{newToday} new</Text>}
+                  <Text style={styles.progressLabel}>{formatPercent(after.fraction)} of area · {totalExplored} street{totalExplored !== 1 ? 's' : ''} completed</Text>
+                  {newM >= 1 && <Text style={styles.newTodayLabel}>+{formatStreetLength(newM, units)} today</Text>}
                 </View>
                 <View style={styles.progressBar}>
                   <View style={{ width: `${existingPct}%`, height: 3, backgroundColor: '#4CAF50' }} />

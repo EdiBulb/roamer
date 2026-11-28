@@ -50,3 +50,10 @@ export function distanceUnitLong(units: Units): string {
 export function paceUnit(units: Units): string {
   return `min/${distanceUnit(units)}`;
 }
+
+// A length of street: "420 m" / "1.25 km", or "0.26 mi" when the app is set to miles.
+export function formatStreetLength(metres: number, units: Units): string {
+  if (units === 'miles') return `${(metres / 1000 / KM_PER_MILE).toFixed(2)} mi`;
+  if (metres < 1000) return `${Math.round(metres)} m`;
+  return `${(metres / 1000).toFixed(2)} km`;
+}

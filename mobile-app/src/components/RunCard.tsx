@@ -1,7 +1,8 @@
 import { Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { MAPBOX_TOKEN } from '../constants';
 import { Coordinate, RunRecord } from '../types';
-import { Units, distanceUnit, formatDistance, formatDuration, formatPace, paceUnit } from '../utils/format';
+import { Units, distanceUnit, formatDistance, formatDuration, formatPace, formatStreetLength, paceUnit } from '../utils/format';
+import { splitAtGaps } from '../utils/geo';
 
 function coordsToStr(coords: Coordinate[]): string {
   return coords.map(c => `[${c.longitude},${c.latitude}]`).join(',');
@@ -34,16 +35,24 @@ function sampleCoords(coords: Coordinate[], maxPoints: number): Coordinate[] {
 }
 
 // A line needs at least two points; a run with a single recorded position has no route to draw.
-export function buildStaticMapUrl(coordinates: Coordinate[]): string | null {
+// The route is drawn as its unbroken stretches, so a pause does not become a straight line.
+export function buildStaticMapUrl(coordinates: (Coordinate & { gap?: boolean })[]): string | null {
   if (!coordinates || coordinates.length < 2) return null;
-  const sampled = sampleCoords(coordinates, 50);
-  const routeGeoJSON = `{"type":"Feature","properties":{"stroke":"#4CAF50","stroke-width":3},"geometry":{"type":"LineString","coordinates":[${coordsToStr(sampled)}]}}`;
+  const stretches = splitAtGaps(coordinates).filter((s) => s.length >= 2);
+  if (stretches.length === 0) return null;
+  const total = stretches.reduce((n, s) => n + s.length, 0);
+  const lines = stretches.map((s) => `[${coordsToStr(sampleCoords(s, Math.max(2, Math.round((50 * s.length) / total))))}]`);
+  const routeGeoJSON = `{"type":"Feature","properties":{"stroke":"#4CAF50","stroke-width":3},"geometry":{"type":"MultiLineString","coordinates":[${lines.join(',')}]}}`;
   return `https://api.mapbox.com/styles/v1/mapbox/streets-v12/static/geojson(${encodeURIComponent(routeGeoJSON)})/auto/400x220@2x?padding=40&access_token=${MAPBOX_TOKEN}`;
 }
 
 export function RunCard({ record, units, areaName, onPress }: Props) {
   const mapUrl = buildStaticMapUrl(record.routeCoordinates);
-  const painted = record.coloredSegmentIds?.length ?? 0;
+  const streets = record.coloredSegmentIds?.length ?? 0;
+  // Runs saved by older versions only know how many streets they completed.
+  const paintedLabel = record.paintedM !== undefined
+    ? (record.paintedM >= 1 ? `+${formatStreetLength(record.paintedM, units)}` : null)
+    : (streets > 0 ? `${streets} street${streets !== 1 ? 's' : ''}` : null);
 
   return (
     <TouchableOpacity style={styles.card} onPress={onPress} activeOpacity={0.92} testID="run-card">
@@ -57,9 +66,9 @@ export function RunCard({ record, units, areaName, onPress }: Props) {
         <View style={styles.topRow}>
           <View style={styles.nameRow}>
             <Text style={styles.name} numberOfLines={1}>{record.name}</Text>
-            {painted > 0 && (
+            {paintedLabel && (
               <View style={styles.streetsBadge}>
-                <Text style={styles.streetsBadgeText}>{painted} street{painted !== 1 ? 's' : ''}</Text>
+                <Text style={styles.streetsBadgeText}>{paintedLabel}</Text>
               </View>
             )}
           </View>

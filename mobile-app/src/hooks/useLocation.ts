@@ -5,6 +5,11 @@ import { Coordinate } from '../types';
 
 interface UseLocationResult {
   location: Coordinate | null;
+  // The phone's own error estimate for `location`, in metres (null if it gave none).
+  accuracy: number | null;
+  // false while `location` is only the phone's remembered last position (which can be old
+  // and far away); true once the GPS has delivered a position in this session.
+  isLive: boolean;
   loading: boolean;
   error: string | null;
   // true when the problem is the location permission (as opposed to GPS being unavailable),
@@ -15,6 +20,8 @@ interface UseLocationResult {
 
 export function useLocation(): UseLocationResult {
   const [location, setLocation] = useState<Coordinate | null>(null);
+  const [accuracy, setAccuracy] = useState<number | null>(null);
+  const [isLive, setIsLive] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [permissionDenied, setPermissionDenied] = useState(false);
@@ -43,10 +50,12 @@ export function useLocation(): UseLocationResult {
         setPermissionDenied(false);
 
         // Show the map straight away from the last position the phone already knows,
-        // instead of a spinner until the GPS gets its first fresh fix.
+        // instead of a spinner until the GPS gets its first fresh fix. It is good enough to
+        // centre the map on, but not to start a run from.
         const last = await Location.getLastKnownPositionAsync().catch(() => null);
         if (!cancelled && last) {
           setLocation({ latitude: last.coords.latitude, longitude: last.coords.longitude });
+          setAccuracy(last.coords.accuracy ?? null);
           setLoading(false);
         }
 
@@ -55,6 +64,8 @@ export function useLocation(): UseLocationResult {
           (pos) => {
             if (cancelled) return;
             setLocation({ latitude: pos.coords.latitude, longitude: pos.coords.longitude });
+            setAccuracy(pos.coords.accuracy ?? null);
+            setIsLive(true);
             setLoading(false);
           },
         );
@@ -84,5 +95,5 @@ export function useLocation(): UseLocationResult {
     return () => sub.remove();
   }, [error, retry]);
 
-  return { location, loading, error, permissionDenied, retry };
+  return { location, accuracy, isLive, loading, error, permissionDenied, retry };
 }

@@ -11,16 +11,17 @@ import { useLocation } from '../hooks/useLocation';
 import { MapDisplay, FollowMode } from '../components/MapDisplay';
 import { RunningScreen } from '../components/RunningScreen';
 import { RunSummaryScreen } from '../components/RunSummaryScreen';
-import { Area, Coordinate } from '../types';
+import { Area, Coordinate, CoverageMap, TracePoint } from '../types';
 import { useSettings } from '../hooks/useSettings';
 import { useRunHistory } from '../hooks/useRunHistory';
 import { CreateAreaModal } from '../components/CreateAreaModal';
 import { MyAreasSheet } from '../components/MyAreasSheet';
 import { loadAreas, mergeAreas } from '../services/areaStorage';
 import { isPointInPolygon } from '../utils/geo';
-import { areaPercent } from '../utils/stats';
+import { areaProgress, formatPercent, planRunPaint } from '../utils/stats';
 import {
   BgState,
+  WATCH_OPTIONS,
   startBackgroundTracking,
   pauseBackgroundTracking,
   resumeBackgroundTracking,
@@ -33,6 +34,7 @@ import {
   loadPendingRun,
   clearPendingRun,
 } from '../services/bgTracking';
+import { discardGpsLog } from '../services/gpsLog';
 
 const COLLAPSED_VISIBLE = 90;
 const CARD_COLLAPSED_VISIBLE = 80;
@@ -98,7 +100,10 @@ export function RunScreen() {
   const settingsRef = useRef(settings);
   useEffect(() => { settingsRef.current = settings; }, [settings]);
 
-  const { location, loading: locationLoading, error: locationError, permissionDenied, retry: retryLocation } = useLocation();
+  const {
+    location, accuracy: locationAccuracy, isLive: locationIsLive,
+    loading: locationLoading, error: locationError, permissionDenied, retry: retryLocation,
+  } = useLocation();
 
   // ── Privacy state ──
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
@@ -116,8 +121,14 @@ export function RunScreen() {
   const [summaryNotice, setSummaryNotice] = useState<string | null>(null);
 
   const [coveredKm, setCoveredKm] = useState(0);
-  const [gpsTrace, setGpsTrace] = useState<Coordinate[]>([]);
+  const [gpsTrace, setGpsTrace] = useState<TracePoint[]>([]);
+  // Streets the run has completed, and everything it has covered, as last read from the tracker.
   const [liveColoredIds, setLiveColoredIds] = useState<Set<string>>(new Set());
+  const [liveCoverage, setLiveCoverage] = useState<CoverageMap>({});
+  // The route so far, for the line on the map while running.
+  const [liveTrace, setLiveTrace] = useState<TracePoint[]>([]);
+  // Lets the poll skip handing the map new data when nothing has changed since the last read.
+  const lastSeenRef = useRef({ points: -1, samples: -1, streets: -1 });
   const activeAreaRef = useRef<Area | null>(null);
   useEffect(() => { activeAreaRef.current = activeArea; }, [activeArea]);
 
@@ -217,8 +228,18 @@ export function RunScreen() {
       if (trace.length >= 2) {
         setBearing(calcBearing(trace[trace.length - 2], trace[trace.length - 1]));
       }
-      setLiveColoredIds(state.coloredIds);
       setCoveredKm(state.coveredKm);
+      // The clock comes from the run's start time, not from counting ticks — a counter that
+      // falls behind would show less time than the summary does at the end.
+      setElapsedSeconds(state.elapsedSeconds);
+
+      let samples = 0;
+      for (const id in state.coverage) samples += state.coverage[id].length;
+      const seen = lastSeenRef.current;
+      if (trace.length !== seen.points) setLiveTrace(trace);
+      if (samples !== seen.samples) setLiveCoverage(state.coverage);
+      if (state.coloredIds.size !== seen.streets) setLiveColoredIds(state.coloredIds);
+      lastSeenRef.current = { points: trace.length, samples, streets: state.coloredIds.size };
 
       // ── Area boundary check ──
       const area = activeAreaRef.current;
@@ -269,6 +290,12 @@ export function RunScreen() {
       } else {
         Alert.alert('Still finding you', "We don't have your location yet. Wait a moment and try again.");
       }
+      return;
+    }
+    // The map may be showing the phone's remembered last position, which can be minutes old
+    // and far from here. A run has to start from where the runner actually is.
+    if (!locationIsLive) {
+      Alert.alert('Still finding you', 'Waiting for GPS to lock on to where you are. Try again in a few seconds.');
       return;
     }
 
@@ -339,22 +366,27 @@ export function RunScreen() {
     cardSlideY.setValue(0);
     setGpsTrace([]);
     setLiveColoredIds(new Set());
+    setLiveCoverage({});
+    setLiveTrace([]);
+    lastSeenRef.current = { points: -1, samples: -1, streets: -1 };
     wasInsideAreaRef.current = null;
     lastBoundaryAlertRef.current = 0;
 
     // Tracking must start even without an Area — otherwise no GPS trace is recorded
     // and the finished run has nothing to show or save.
-    const bgStarted = await startBackgroundTracking(area, startCoord);
+    // The position on screen is offered as the start of the route; the tracker only takes it
+    // if the phone is confident about it, and otherwise starts at its own first good fix.
+    const bgStarted = await startBackgroundTracking(area, { coord: startCoord, accuracyM: locationAccuracy });
     if (!bgStarted) {
       // Background task unavailable — fall back to watchPositionAsync.
       // Each update writes to AsyncStorage via processLocationUpdate so the poll
       // loop picks it up identically to the background task path.
       fallbackSubRef.current = await Location.watchPositionAsync(
-        { accuracy: Location.Accuracy.BestForNavigation, timeInterval: 2000, distanceInterval: 10 },
+        WATCH_OPTIONS,
         (pos) => {
           processLocationUpdate(
             { latitude: pos.coords.latitude, longitude: pos.coords.longitude },
-            { accuracy: pos.coords.accuracy, timestamp: pos.timestamp },
+            { accuracy: pos.coords.accuracy, timestamp: pos.timestamp, speed: pos.coords.speed },
           );
         },
       );
@@ -379,20 +411,25 @@ export function RunScreen() {
   async function showSummary(state: BgState, areaId: string | null, notice: string | null) {
     mirrorTrackerRef.current = false;
     if (state.gpsTrace.length === 0) {
+      // The phone never produced a position good enough to use.
       await clearBgState();
+      await discardGpsLog();
       setIsRunning(false);
       setIsPaused(false);
+      Alert.alert('Nothing was recorded', "GPS didn't get a usable position during this run, so there is nothing to save.");
       return;
     }
     setGpsTrace(state.gpsTrace);
     setCoveredKm(state.coveredKm);
     setElapsedSeconds(state.elapsedSeconds);
     setLiveColoredIds(state.coloredIds);
+    setLiveCoverage(state.coverage);
     await savePendingRun({
       gpsTrace: state.gpsTrace,
       coveredKm: state.coveredKm,
       elapsedSeconds: state.elapsedSeconds,
       coloredIds: [...state.coloredIds],
+      coverage: state.coverage,
       areaId,
     });
     await clearBgState();
@@ -440,6 +477,8 @@ export function RunScreen() {
           setCoveredKm(state.coveredKm);
           setElapsedSeconds(state.elapsedSeconds);
           setLiveColoredIds(state.coloredIds);
+          setLiveCoverage(state.coverage);
+          setLiveTrace(state.gpsTrace);
           setIsPaused(state.isPaused);
           mirrorTrackerRef.current = true;
           setIsRunning(true);
@@ -460,6 +499,7 @@ export function RunScreen() {
       setCoveredKm(pending.coveredKm);
       setElapsedSeconds(pending.elapsedSeconds);
       setLiveColoredIds(new Set(pending.coloredIds));
+      setLiveCoverage(pending.coverage ?? {});
       setSummaryNotice("This run wasn't saved last time. Save it or discard it.");
       setIsFinished(true);
     })();
@@ -473,6 +513,8 @@ export function RunScreen() {
     setSimulatedLocation(null);
     setGpsTrace([]);
     setLiveColoredIds(new Set());
+    setLiveCoverage({});
+    setLiveTrace([]);
     setCoveredKm(0);
     setElapsedSeconds(0);
     setBearing(0);
@@ -493,16 +535,18 @@ export function RunScreen() {
         elapsedSeconds={elapsedSeconds}
         units={settings.units}
         onHome={leaveSummary}
-        onDiscard={leaveSummary}
+        onDiscard={() => { discardGpsLog(); leaveSummary(); }}
         activeArea={activeArea}
         gpsTrace={gpsTrace}
-        liveColoredIds={liveColoredIds}
+        runCoverage={liveCoverage}
         notice={summaryNotice}
       />
     );
   }
 
   const displayLocation = simulatedLocation ?? location;
+  // Metres of street the run in progress has added to the area so far.
+  const runPaintedM = isRunning && activeArea ? planRunPaint(activeArea, liveCoverage).paintedM : 0;
   const privacyOn = privacyHideLocation || privacyHideLabels || privacyShowAreaBadges;
   const outsideActiveArea =
     !!displayLocation && !!activeArea?.polygon && activeArea.polygon.length >= 3 &&
@@ -545,6 +589,8 @@ export function RunScreen() {
             areas={areas}
             activeAreaId={activeArea?.id ?? null}
             liveColoredIds={liveColoredIds}
+            liveCoverage={liveCoverage}
+            liveTrace={liveTrace}
             hideLocation={privacyHideLocation}
             hideMapLabels={privacyHideLabels}
             showAreaNameBadges={privacyShowAreaBadges}
@@ -562,7 +608,7 @@ export function RunScreen() {
             <Text style={styles.areaBtnText}>My Areas</Text>
             {activeArea && (
               <Text style={styles.areaBtnSub} numberOfLines={1}>
-                {activeArea.name} · {areaPercent(activeArea)}% explored
+                {activeArea.name} · {formatPercent(areaProgress(activeArea).fraction)} explored
               </Text>
             )}
           </TouchableOpacity>
@@ -658,7 +704,8 @@ export function RunScreen() {
             isPaused={isPaused}
             units={settings.units}
             areaName={activeArea?.name ?? null}
-            paintedCount={liveColoredIds.size}
+            paintedM={runPaintedM}
+            completedCount={liveColoredIds.size}
             onPause={handlePause}
             onResume={handleResume}
             onFinish={handleFinishRun}

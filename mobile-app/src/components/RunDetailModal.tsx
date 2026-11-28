@@ -4,7 +4,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { MAPBOX_TOKEN, COLOR_OVERLAP } from '../constants';
 import { Coordinate, RunRecord } from '../types';
 import { updateRunMemo } from '../services/storage';
-import { Units, distanceUnit, formatDistance, formatDuration, formatPace, paceUnit } from '../utils/format';
+import { Units, distanceUnit, formatDistance, formatDuration, formatPace, formatStreetLength, paceUnit } from '../utils/format';
+import { splitAtGaps } from '../utils/geo';
+import { gpsLogFileFor } from '../services/gpsLog';
+import * as Sharing from 'expo-sharing';
 
 interface Props {
   record: RunRecord | null;
@@ -37,8 +40,11 @@ function sampleCoords(coords: Coordinate[], maxPoints: number): Coordinate[] {
 
 function buildMapUrl(record: RunRecord): string | null {
   if (!record.routeCoordinates || record.routeCoordinates.length < 2) return null;
-  const sampled = sampleCoords(record.routeCoordinates, 100);
-  const geoJSON = `{"type":"Feature","properties":{"stroke":"#4CAF50","stroke-width":4},"geometry":{"type":"LineString","coordinates":[${coordsToStr(sampled)}]}}`;
+  const stretches = splitAtGaps(record.routeCoordinates).filter((s) => s.length >= 2);
+  if (stretches.length === 0) return null;
+  const total = stretches.reduce((n, s) => n + s.length, 0);
+  const lines = stretches.map((s) => `[${coordsToStr(sampleCoords(s, Math.max(2, Math.round((100 * s.length) / total))))}]`);
+  const geoJSON = `{"type":"Feature","properties":{"stroke":"#4CAF50","stroke-width":4},"geometry":{"type":"MultiLineString","coordinates":[${lines.join(',')}]}}`;
   return `https://api.mapbox.com/styles/v1/mapbox/streets-v12/static/geojson(${encodeURIComponent(geoJSON)})/auto/700x420@2x?padding=60&access_token=${MAPBOX_TOKEN}`;
 }
 
@@ -53,6 +59,27 @@ export function RunDetailModal({ record, units, areaName, onClose, onMemoSaved, 
   if (!record) return null;
 
   const mapUrl = buildMapUrl(record);
+
+  const streets = record.coloredSegmentIds?.length ?? 0;
+  const streetsText = streets > 0 ? `${streets} street${streets !== 1 ? 's' : ''} completed` : '';
+  // Runs saved by older versions only know how many streets they completed.
+  const paintedText = record.paintedM !== undefined
+    ? (record.paintedM >= 1 ? `${formatStreetLength(record.paintedM, units)} of new street painted${streetsText ? ` · ${streetsText}` : ''}` : '')
+    : streetsText;
+
+  // The raw GPS log of this run, if it was recorded — for looking into a distance or a street
+  // that does not look right.
+  const gpsLog = gpsLogFileFor(record.id);
+  async function handleExportLog() {
+    if (!gpsLog) return;
+    try {
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(gpsLog.uri, { mimeType: 'application/json', dialogTitle: 'Export GPS log' });
+      }
+    } catch (e) {
+      console.error('[RunDetail] export failed:', e);
+    }
+  }
 
   function handleSaveName() {
     const trimmed = editName.trim();
@@ -150,9 +177,9 @@ export function RunDetailModal({ record, units, areaName, onClose, onMemoSaved, 
           </View>
 
           {/* New streets badge */}
-          {(record.coloredSegmentIds?.length ?? 0) > 0 && (
+          {paintedText && (
             <View style={styles.streetsBadge}>
-              <Text style={styles.streetsBadgeText}>🗺️ {record.coloredSegmentIds!.length} street{record.coloredSegmentIds!.length !== 1 ? 's' : ''} painted on this run</Text>
+              <Text style={styles.streetsBadgeText}>🗺️ {paintedText}</Text>
             </View>
           )}
 
@@ -175,6 +202,13 @@ export function RunDetailModal({ record, units, areaName, onClose, onMemoSaved, 
               <Text style={styles.memoSaveBtnText}>Save Note</Text>
             </TouchableOpacity>
           </View>
+
+          {/* GPS log */}
+          {!notesEditing && gpsLog && (
+            <TouchableOpacity style={styles.exportBtn} onPress={handleExportLog} activeOpacity={0.7} testID="export-gps-log-button">
+              <Text style={styles.exportBtnText}>Export GPS log</Text>
+            </TouchableOpacity>
+          )}
 
           {/* Delete */}
           {!notesEditing && (
@@ -316,6 +350,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   memoSaveBtnText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  exportBtn: { marginTop: 12, alignItems: 'center', paddingVertical: 8 },
+  exportBtnText: { color: '#555', fontSize: 13, fontWeight: '600', textDecorationLine: 'underline' },
   deleteBtn: {
     marginTop: 8,
     marginBottom: 8,

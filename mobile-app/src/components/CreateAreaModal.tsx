@@ -443,7 +443,7 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
           <Text style={styles.errorIcon}>⚠️</Text>
           <Text style={styles.loadingTitle}>Couldn't fetch streets</Text>
           <Text style={styles.loadingSubtitle}>
-            {'The map data server didn\'t respond.\nThis is usually temporary — try again.'}
+            {'The map data servers didn\'t respond.\nThis is usually temporary — try again in a moment.'}
           </Text>
           <View style={styles.retryButtons}>
             <TouchableOpacity
@@ -499,7 +499,7 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
 
           <Text style={styles.loadingTitle}>Fetching streets...</Text>
           <Text style={styles.loadingSubtitle}>
-            {'Finding all roads inside your area\nThis may take up to 30 seconds'}
+            {'Finding all roads inside your area\nThis can take up to a minute'}
           </Text>
 
           {/* Bouncing dots */}

@@ -4,15 +4,17 @@ import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MapboxGL from '@rnmapbox/maps';
 import { MAPBOX_TOKEN, COLOR_NEW, COLOR_OVERLAP, COLOR_OUTSIDE } from '../constants';
-import { Area, Badge, Coordinate, RunRecord } from '../types';
+import { Area, Badge, Coordinate, CoverageMap, RunRecord, TracePoint } from '../types';
 import { saveRunRecord } from '../services/storage';
 import { clearPendingRun } from '../services/bgTracking';
+import { archiveGpsLog } from '../services/gpsLog';
 import { getNewlyEarnedBadges } from '../services/badges';
-import { matchTraceToSegments } from '../services/matching';
-import { getTotalColoredSegmentCount, setAreaConquered, updateAreaColoredSegments } from '../services/areaStorage';
+import { coverTrace, streetsOfArea } from '../services/matching';
+import { applyRunPaint, getTotalColoredSegmentCount } from '../services/areaStorage';
 import { classifyRouteCoordinates } from '../services/routeClassifier';
-import { Units, distanceUnitLong, formatDistance, formatDuration, formatPace, paceUnit } from '../utils/format';
-import { areaPercent, isConquered } from '../utils/stats';
+import { Units, distanceUnitLong, formatDistance, formatDuration, formatPace, formatStreetLength, paceUnit } from '../utils/format';
+import { formatPercent, planRunPaint } from '../utils/stats';
+import { splitAtGaps } from '../utils/geo';
 import { ShareCardModal } from './ShareCardModal';
 import { AreaConquestWebView } from './AreaConquestWebView';
 
@@ -27,8 +29,9 @@ interface Props {
   // Called when the user chooses to throw the run away instead of saving it.
   onDiscard: () => void;
   activeArea?: Area | null;
-  gpsTrace: Coordinate[];
-  liveColoredIds?: Set<string>;
+  gpsTrace: TracePoint[];
+  // Everything the run covered, as recorded by the tracker while running.
+  runCoverage?: CoverageMap;
   // Shown under the title when the run was brought back after the app was closed mid-run.
   notice?: string | null;
 }
@@ -67,7 +70,7 @@ function toCollection(lines: Coordinate[][]): GeoJSON.FeatureCollection<GeoJSON.
   return features.length > 0 ? { type: 'FeatureCollection', features } : null;
 }
 
-export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onDiscard, activeArea, gpsTrace, liveColoredIds, notice }: Props) {
+export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onDiscard, activeArea, gpsTrace, runCoverage, notice }: Props) {
   const runNameRef = useRef(defaultRunName());
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -81,22 +84,14 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onD
 
   const bounds = getBoundingBox(gpsTrace);
 
-  // Streets this run painted: what was painted live, plus anything the whole-trace check
-  // catches that the live check missed. Worked out once, shown before saving and stored on save.
-  const paintedIds = useMemo(() => {
-    if (!activeArea || activeArea.segments.length === 0) return [];
-    const matched = gpsTrace.length >= 2 ? matchTraceToSegments(gpsTrace, activeArea.segments) : [];
-    return Array.from(new Set([...matched, ...(liveColoredIds ?? [])]));
-  }, []);
-
-  const progress = useMemo(() => {
+  // What this run adds to the area. The tracker recorded it while running; a run restored from
+  // an older version has no record, so it is worked out from the route instead.
+  const plan = useMemo(() => {
     if (!activeArea || activeArea.segments.length === 0) return null;
-    const already = new Set(activeArea.coloredSegmentIds);
-    return {
-      before: areaPercent(activeArea),
-      after: areaPercent(activeArea, paintedIds),
-      newStreets: paintedIds.filter((id) => !already.has(id)).length,
-    };
+    const covered = runCoverage && Object.keys(runCoverage).length > 0
+      ? runCoverage
+      : coverTrace(streetsOfArea(activeArea), gpsTrace);
+    return { covered, ...planRunPaint(activeArea, covered) };
   }, []);
 
   const routeClassification = useMemo(() => {
@@ -108,7 +103,7 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onD
   const overlapGeoJSON = routeClassification ? toCollection(routeClassification.overlapLines) : null;
   const newTerritoryGeoJSON = routeClassification ? toCollection(routeClassification.newLines) : null;
   const outsideGeoJSON = routeClassification ? toCollection(routeClassification.outsideLines) : null;
-  const plainRouteGeoJSON = !routeClassification ? toLineFeature(gpsTrace) : null;
+  const plainRouteGeoJSON = !routeClassification ? toCollection(splitAtGaps(gpsTrace)) : null;
 
   async function handleSave() {
     if (saving || saved) return; // a second tap while the first save is still writing would save the run twice
@@ -133,30 +128,25 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onD
       routeCoordinates: gpsTrace,
       newStreets: [],
       areaId: activeArea?.id,
-      coloredSegmentIds: paintedIds,
+      coloredSegmentIds: plan?.newlyCompleted ?? [],
+      coverage: plan?.covered,
+      paintedM: plan ? Math.round(plan.paintedM) : undefined,
     };
 
     const prevTotal = await getTotalColoredSegmentCount();
-
-    let conqueredNow = false;
-    if (activeArea && activeArea.segments.length > 0) {
-      if (paintedIds.length > 0) await updateAreaColoredSegments(activeArea.id, paintedIds);
-      if (!activeArea.conquered && isConquered(activeArea, paintedIds)) {
-        await setAreaConquered(activeArea.id);
-        conqueredNow = true;
-      }
-    }
+    const conqueredNow = activeArea && plan ? await applyRunPaint(activeArea.id, plan) : false;
 
     await saveRunRecord(record);
     // The run is now in history — drop the unsaved copy so it isn't restored on next launch.
     await clearPendingRun();
+    await archiveGpsLog(record.id);
 
     const newTotal = await getTotalColoredSegmentCount();
     const earned = getNewlyEarnedBadges(prevTotal, newTotal);
 
     setSaved(true);
-    if (conqueredNow && activeArea) {
-      setConquestPct(areaPercent(activeArea, paintedIds));
+    if (conqueredNow && plan) {
+      setConquestPct(Math.floor(plan.after.fraction * 100 + 1e-9));
       setShowConquest(true);
     }
     if (earned.length > 0) {
@@ -224,21 +214,24 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onD
       </View>
 
       {/* Area progress — the point of the run, so it is shown before saving too */}
-      {activeArea && progress && (
+      {activeArea && plan && (
         <View style={styles.progressCard} testID="area-progress">
           <View style={styles.progressTop}>
             <Text style={styles.progressArea} numberOfLines={1}>{activeArea.name}</Text>
             <Text style={styles.progressPct}>
-              {progress.before === progress.after ? `${progress.after}%` : `${progress.before}% → ${progress.after}%`}
+              {plan.paintedM < 1
+                ? formatPercent(plan.after.fraction)
+                : `${formatPercent(plan.before.fraction)} → ${formatPercent(plan.after.fraction)}`}
             </Text>
           </View>
           <View style={styles.progressTrack}>
-            <View style={[styles.progressBefore, { width: `${progress.before}%` }]} />
-            <View style={[styles.progressGain, { width: `${Math.max(progress.after - progress.before, 0)}%` }]} />
+            <View style={[styles.progressBefore, { width: `${plan.before.fraction * 100}%` }]} />
+            <View style={[styles.progressGain, { width: `${Math.max(plan.after.fraction - plan.before.fraction, 0) * 100}%` }]} />
           </View>
           <Text style={styles.progressText}>
-            {progress.newStreets > 0
-              ? `🗺️ ${progress.newStreets} new street${progress.newStreets !== 1 ? 's' : ''} painted`
+            {plan.paintedM >= 1
+              ? `🗺️ ${formatStreetLength(plan.paintedM, units)} of new street painted` +
+                (plan.newlyCompleted.length > 0 ? ` · ${plan.newlyCompleted.length} street${plan.newlyCompleted.length !== 1 ? 's' : ''} completed` : '')
               : '📍 No new streets this time'}
           </Text>
         </View>
@@ -362,7 +355,8 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onD
         visible={showShareCard}
         onClose={() => setShowShareCard(false)}
         area={activeArea}
-        todayColoredIds={paintedIds}
+        todayColoredIds={plan?.newlyCompleted ?? []}
+        runCoverage={plan?.covered}
         coveredKm={coveredKm}
         units={units}
         earnedBadge={newBadges[newBadges.length - 1] ?? null}

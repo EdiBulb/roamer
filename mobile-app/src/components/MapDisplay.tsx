@@ -5,7 +5,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Magnetometer } from 'expo-sensors';
 import { File, Paths } from 'expo-file-system';
 import { MAPBOX_TOKEN, DEFAULT_ZOOM, COLOR_NEW } from '../constants';
-import { Area, Coordinate } from '../types';
+import { Area, Coordinate, CoverageMap, TracePoint } from '../types';
+import { coveragePieces, streetsOfArea } from '../services/matching';
+import { splitAtGaps } from '../utils/geo';
 import { ExplorerPainterMarker } from './ExplorerPainterMarker';
 
 MapboxGL.setAccessToken(MAPBOX_TOKEN);
@@ -79,10 +81,14 @@ interface Props {
   followMode?: FollowMode;
   onUserDrag?: () => void;
   onFollowModeChange?: (mode: FollowMode) => void;
-  historyRoutes?: Coordinate[][];
+  historyRoutes?: TracePoint[][];
   areas?: Area[];
   activeAreaId?: string | null;
+  // Streets the run in progress has completed, and everything it has covered so far.
   liveColoredIds?: Set<string>;
+  liveCoverage?: CoverageMap;
+  // The route of the run in progress.
+  liveTrace?: TracePoint[];
   hideLocation?: boolean;
   hideMapLabels?: boolean;
   showAreaNameBadges?: boolean;
@@ -99,6 +105,8 @@ export function MapDisplay({
   areas = [],
   activeAreaId = null,
   liveColoredIds,
+  liveCoverage,
+  liveTrace,
   hideLocation = false,
   hideMapLabels = false,
   showAreaNameBadges = false,
@@ -212,39 +220,63 @@ export function MapDisplay({
     };
   }, [areas, activeAreaId]);
 
-  // ── area segment GeoJSONs (not running) ──────────────────────────────────
-  // Active area selected → show only that area's segments (focused view)
-  // No active area → show all areas lightly
+  // ── streets ───────────────────────────────────────────────────────────────
+  // Active area selected → show only that area's streets (focused view)
+  // No active area → show all areas (nothing while running)
 
+  const targetAreas = useMemo(() => {
+    if (areas.length === 0) return [];
+    return activeAreaId ? areas.filter((a) => a.id === activeAreaId) : isRunning ? [] : areas;
+  }, [areas, activeAreaId, isRunning]);
+
+  // As saved: every street in grey, complete streets in green on top, and the stretches
+  // already run of streets that are not complete yet. Rebuilt only when an area changes —
+  // not on every update during a run.
   const areaSegmentGeoJSON = useMemo(() => {
-    if (areas.length === 0) return null;
-    // During run: only show active area. Not running: show active or all.
-    const targetAreas = activeAreaId
-      ? areas.filter((a) => a.id === activeAreaId)
-      : isRunning ? [] : areas;
     if (targetAreas.length === 0) return null;
+    const all: GeoJSON.Feature<GeoJSON.LineString>[] = [];
     const existing: GeoJSON.Feature<GeoJSON.LineString>[] = [];
-    const fresh: GeoJSON.Feature<GeoJSON.LineString>[] = [];
-    const uncolored: GeoJSON.Feature<GeoJSON.LineString>[] = [];
     for (const area of targetAreas) {
-      const coloredSet = new Set(area.coloredSegmentIds);
+      const done = new Set(area.coloredSegmentIds);
       for (const seg of area.segments) {
         const feature = toLineGeoJSON(seg.coordinates);
-        if (coloredSet.has(seg.id)) {
-          existing.push(feature);
-        } else if (liveColoredIds?.has(seg.id)) {
-          fresh.push(feature);
-        } else {
-          uncolored.push(feature);
-        }
+        all.push(feature);
+        if (done.has(seg.id)) existing.push(feature);
+      }
+      for (const piece of coveragePieces(streetsOfArea(area), area.coverage, (id) => done.has(id))) {
+        existing.push(toLineGeoJSON(piece));
       }
     }
     return {
       existing: { type: 'FeatureCollection' as const, features: existing },
-      fresh: { type: 'FeatureCollection' as const, features: fresh },
-      uncolored: { type: 'FeatureCollection' as const, features: uncolored },
+      uncolored: { type: 'FeatureCollection' as const, features: all },
     };
-  }, [areas, activeAreaId, isRunning, liveColoredIds]);
+  }, [targetAreas]);
+
+  // What the run in progress has painted: streets it completed in full, and the others exactly
+  // as far as they have been run — so the paint follows the runner instead of appearing only
+  // once a whole street is done.
+  const liveGeoJSON = useMemo(() => {
+    if (!isRunning || targetAreas.length === 0) return null;
+    const fresh: GeoJSON.Feature<GeoJSON.LineString>[] = [];
+    for (const area of targetAreas) {
+      const done = new Set(area.coloredSegmentIds);
+      for (const seg of area.segments) {
+        if (!done.has(seg.id) && liveColoredIds?.has(seg.id)) fresh.push(toLineGeoJSON(seg.coordinates));
+      }
+      const skip = (id: string) => done.has(id) || !!liveColoredIds?.has(id);
+      for (const piece of coveragePieces(streetsOfArea(area), liveCoverage, skip)) fresh.push(toLineGeoJSON(piece));
+    }
+    return { type: 'FeatureCollection' as const, features: fresh };
+  }, [targetAreas, isRunning, liveColoredIds, liveCoverage]);
+
+  // The route of the run in progress, as a thin line: shows where the runner has been even
+  // where there is no street to paint (outside the area, across a park).
+  const trailGeoJSON = useMemo(() => {
+    if (!isRunning || !liveTrace || liveTrace.length < 2) return null;
+    const features = splitAtGaps(liveTrace).filter((s) => s.length >= 2).map((s) => toLineGeoJSON(s));
+    return features.length > 0 ? { type: 'FeatureCollection' as const, features } : null;
+  }, [isRunning, liveTrace]);
 
   // ── camera: zoom to active area when selection changes ───────────────────
 
@@ -279,12 +311,11 @@ export function MapDisplay({
 
   const historyGeoJSON: GeoJSON.FeatureCollection<GeoJSON.LineString> | null = useMemo(() => {
     if (isRunning || historyRoutes.length === 0) return null;
-    return {
-      type: 'FeatureCollection',
-      features: historyRoutes
-        .filter((coords) => coords.length >= 2)
-        .map((coords) => toLineGeoJSON(coords)),
-    };
+    const features: GeoJSON.Feature<GeoJSON.LineString>[] = [];
+    for (const route of historyRoutes) {
+      for (const stretch of splitAtGaps(route)) if (stretch.length >= 2) features.push(toLineGeoJSON(stretch));
+    }
+    return features.length > 0 ? { type: 'FeatureCollection', features } : null;
   }, [historyRoutes, isRunning]);
 
   return (
@@ -353,6 +384,19 @@ export function MapDisplay({
         )}
 
         {/* ── area segments (running + not running) ── */}
+        {/* ── past routes, as recorded (not running) ──
+              Thin and under the streets: the painted streets are the record of what has been
+              explored; these only show where earlier runs went. */}
+        {historyGeoJSON && (
+          <MapboxGL.ShapeSource id="history-routes" shape={historyGeoJSON}>
+            <MapboxGL.LineLayer
+              id="history-routes-line"
+              style={{ lineColor: '#1565C0', lineWidth: 1.5, lineJoin: 'round', lineCap: 'round', lineOpacity: 0.35 }}
+            />
+          </MapboxGL.ShapeSource>
+        )}
+
+        {/* ── streets (running + not running) ── */}
         {areaSegmentGeoJSON && (
           <>
             <MapboxGL.ShapeSource id="area-uncolored" shape={areaSegmentGeoJSON.uncolored}>
@@ -364,24 +408,26 @@ export function MapDisplay({
             <MapboxGL.ShapeSource id="area-existing" shape={areaSegmentGeoJSON.existing}>
               <MapboxGL.LineLayer
                 id="area-existing-line"
-                style={{ lineColor: '#4CAF50', lineWidth: 4, lineJoin: 'round', lineCap: 'round', lineOpacity: 0.9 }}
-              />
-            </MapboxGL.ShapeSource>
-            <MapboxGL.ShapeSource id="area-fresh" shape={areaSegmentGeoJSON.fresh}>
-              <MapboxGL.LineLayer
-                id="area-fresh-line"
-                style={{ lineColor: COLOR_NEW, lineWidth: 4, lineJoin: 'round', lineCap: 'round', lineOpacity: 1 }}
+                style={{ lineColor: '#4CAF50', lineWidth: 4, lineJoin: 'round', lineCap: 'round', lineOpacity: 1 }}
               />
             </MapboxGL.ShapeSource>
           </>
         )}
 
-        {/* ── history routes (not running) ── */}
-        {historyGeoJSON && (
-          <MapboxGL.ShapeSource id="history-routes" shape={historyGeoJSON}>
+        {/* ── the run in progress: its route, then what it has painted ── */}
+        {trailGeoJSON && (
+          <MapboxGL.ShapeSource id="live-trail" shape={trailGeoJSON}>
             <MapboxGL.LineLayer
-              id="history-routes-line"
-              style={{ lineColor: '#4CAF50', lineWidth: 4, lineJoin: 'round', lineCap: 'round', lineOpacity: 0.85 }}
+              id="live-trail-line"
+              style={{ lineColor: '#1565C0', lineWidth: 2, lineJoin: 'round', lineCap: 'round', lineOpacity: 0.6 }}
+            />
+          </MapboxGL.ShapeSource>
+        )}
+        {liveGeoJSON && (
+          <MapboxGL.ShapeSource id="area-fresh" shape={liveGeoJSON}>
+            <MapboxGL.LineLayer
+              id="area-fresh-line"
+              style={{ lineColor: COLOR_NEW, lineWidth: 4, lineJoin: 'round', lineCap: 'round', lineOpacity: 1 }}
             />
           </MapboxGL.ShapeSource>
         )}

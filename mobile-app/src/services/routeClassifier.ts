@@ -1,4 +1,4 @@
-import { Coordinate, RoadSegment } from '../types';
+import { Coordinate, RoadSegment, TracePoint } from '../types';
 import { isPointInPolygon } from '../utils/geo';
 
 const OVERLAP_THRESHOLD_KM = 0.035; // 35 meters
@@ -47,7 +47,7 @@ function haversineKm(a: Coordinate, b: Coordinate): number {
 }
 
 export function classifyRouteCoordinates(
-  routeCoords: Coordinate[],
+  routeCoords: TracePoint[],
   exploredSegments: RoadSegment[],
   areaCenter?: Coordinate,
   areaRadiusKm?: number,
@@ -92,12 +92,13 @@ export function classifyRouteCoordinates(
     const tag = tags[i];
     const line: Coordinate[] = [routeCoords[i]];
     let j = i + 1;
-    while (j < routeCoords.length && tags[j] === tag) {
+    // A point marked `gap` starts a new stretch (pause, or GPS lost): the line stops before it.
+    while (j < routeCoords.length && tags[j] === tag && !routeCoords[j].gap) {
       line.push(routeCoords[j]);
       j++;
     }
     // Include one boundary point from the next segment so lines connect
-    if (j < routeCoords.length) line.push(routeCoords[j]);
+    if (j < routeCoords.length && !routeCoords[j].gap) line.push(routeCoords[j]);
 
     if (tag === 'overlap') overlapLines.push(line);
     else if (tag === 'new') newLines.push(line);

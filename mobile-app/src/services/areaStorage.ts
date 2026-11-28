@@ -1,8 +1,8 @@
-import { Area, Coordinate, RunRecord } from '../types';
+import { Area, Coordinate, CoverageMap, RunRecord, TracePoint } from '../types';
 import { loadRunHistory, patchRunRecord } from './storage';
 import { fetchSegmentsInPolygon } from './overpassApi';
-import { matchTraceToSegments } from './matching';
-import { isConquered } from '../utils/stats';
+import { completeStreetIds, coverTrace, isComplete, mergeCoverage, prepareStreets } from './matching';
+import { PaintPlan, isConquered } from '../utils/stats';
 import { dataDir, deleteJsonFile, readAllJsonFiles, readJsonFile, writeJsonFile } from './fileStore';
 
 function haversineKm(a: Coordinate, b: Coordinate): number {
@@ -54,8 +54,28 @@ export function areAreasAdjacent(a: Area, b: Area, thresholdKm = 0.3): boolean {
 
 // The recorded GPS path of a run. It is stored once, as routeCoordinates; gpsTrace is
 // only present on records written by older versions.
-function runTrace(run: RunRecord): Coordinate[] {
+function runTrace(run: RunRecord): TracePoint[] {
   return run.gpsTrace ?? run.routeCoordinates ?? [];
+}
+
+// Splits everything covered so far into complete streets and partly-run ones.
+function splitCoverage(
+  segments: Area['segments'],
+  center: Coordinate,
+  covered: CoverageMap,
+  alreadyComplete: Iterable<string> = [],
+): { coloredSegmentIds: string[]; coverage: CoverageMap } {
+  const streets = prepareStreets(segments, center.latitude);
+  const done = new Set<string>();
+  for (const id of alreadyComplete) if (streets.byId.has(id)) done.add(id);
+  const coverage: CoverageMap = {};
+  for (const id of Object.keys(covered)) {
+    const street = streets.byId.get(id);
+    if (!street || done.has(id)) continue;
+    if (isComplete(street, covered[id])) done.add(id);
+    else if (covered[id].length > 0) coverage[id] = covered[id];
+  }
+  return { coloredSegmentIds: [...done], coverage };
 }
 
 export async function mergeAreas(areaA: Area, areaB: Area, newName: string): Promise<Area> {
@@ -67,18 +87,22 @@ export async function mergeAreas(areaA: Area, areaB: Area, newName: string): Pro
   const allRuns = await loadRunHistory();
   const relevantRuns = allRuns.filter(r => r.areaId === areaA.id || r.areaId === areaB.id);
 
-  const newColoredIds = new Set<string>();
-  for (const run of relevantRuns) {
-    const trace = runTrace(run);
-    if (trace.length >= 2) {
-      matchTraceToSegments(trace, newSegments).forEach(id => newColoredIds.add(id));
-    }
-  }
-
   const centerLat = hullPolygon.reduce((s, c) => s + c.latitude, 0) / hullPolygon.length;
   const centerLng = hullPolygon.reduce((s, c) => s + c.longitude, 0) / hullPolygon.length;
   const center: Coordinate = { latitude: centerLat, longitude: centerLng };
   const radiusKm = Math.max(...hullPolygon.map(p => haversineKm(center, p)));
+
+  // The merged area has its own streets, so every run's route is matched against them again.
+  const streets = prepareStreets(newSegments, center.latitude);
+  let covered: CoverageMap = {};
+  const perRun = new Map<string, CoverageMap>();
+  for (const run of relevantRuns) {
+    const trace = runTrace(run);
+    const runCoverage = trace.length >= 1 ? coverTrace(streets, trace) : {};
+    perRun.set(run.id, runCoverage);
+    covered = mergeCoverage(covered, runCoverage);
+  }
+  const painted = splitCoverage(newSegments, center, covered);
 
   const newArea: Area = {
     id: String(Date.now()),
@@ -87,15 +111,19 @@ export async function mergeAreas(areaA: Area, areaB: Area, newName: string): Pro
     radiusKm: Math.round(radiusKm * 10) / 10,
     polygon: hullPolygon,
     segments: newSegments,
-    coloredSegmentIds: Array.from(newColoredIds),
+    coloredSegmentIds: painted.coloredSegmentIds,
+    coverage: painted.coverage,
     createdAt: new Date().toISOString(),
-    conquered: isConquered({ segments: newSegments, coloredSegmentIds: Array.from(newColoredIds) }),
   };
+  newArea.conquered = isConquered(newArea);
 
   for (const run of relevantRuns) {
-    const trace = runTrace(run);
-    const runColored = trace.length >= 2 ? matchTraceToSegments(trace, newSegments) : [];
-    await patchRunRecord(run.id, { areaId: newArea.id, coloredSegmentIds: runColored });
+    const runCoverage = perRun.get(run.id) ?? {};
+    await patchRunRecord(run.id, {
+      areaId: newArea.id,
+      coverage: runCoverage,
+      coloredSegmentIds: completeStreetIds(streets, runCoverage),
+    });
   }
 
   await deleteArea(areaA.id);
@@ -143,14 +171,19 @@ async function updateArea(id: string, change: (area: Area) => Area): Promise<voi
   cache = existing.map((a) => (a.id === id ? updated : a));
 }
 
-export async function updateAreaColoredSegments(
-  areaId: string,
-  newColoredIds: string[],
-): Promise<void> {
-  await updateArea(areaId, (a) => ({
-    ...a,
-    coloredSegmentIds: Array.from(new Set([...a.coloredSegmentIds, ...newColoredIds])),
-  }));
+// Saves what a run painted (worked out by planRunPaint). Returns true when this run took the
+// area over the conquest mark.
+export async function applyRunPaint(areaId: string, plan: PaintPlan): Promise<boolean> {
+  let conqueredNow = false;
+  await updateArea(areaId, (a) => {
+    const next: Area = { ...a, coloredSegmentIds: plan.coloredSegmentIds, coverage: plan.coverage };
+    if (!a.conquered && isConquered(next)) {
+      next.conquered = true;
+      conqueredNow = true;
+    }
+    return next;
+  });
+  return conqueredNow;
 }
 
 export async function renameArea(id: string, newName: string): Promise<void> {
@@ -161,10 +194,6 @@ export async function deleteArea(id: string): Promise<void> {
   const existing = await loadAreas();
   deleteJsonFile(areasDir(), fileName(id));
   cache = existing.filter((a) => a.id !== id);
-}
-
-export async function setAreaConquered(areaId: string): Promise<void> {
-  await updateArea(areaId, (a) => ({ ...a, conquered: true }));
 }
 
 export async function getTotalColoredSegmentCount(): Promise<number> {
@@ -178,16 +207,22 @@ export async function getTotalColoredSegmentCount(): Promise<number> {
   return allIds.size;
 }
 
+// Works the area out again from the runs that are left — after a run is deleted, the streets
+// only it had covered go back to unpainted, and the conquered flag comes down if the area
+// drops under the mark (otherwise the map would keep showing a flag on an area that no
+// longer is conquered).
 export async function recalculateAreaColoredSegments(areaId: string): Promise<void> {
   const allHistory = await loadRunHistory();
-  const allColoredIds = new Set<string>();
+  let covered: CoverageMap = {};
+  const completeFromOldRuns = new Set<string>();
   for (const run of allHistory.filter((r) => r.areaId === areaId)) {
-    (run.coloredSegmentIds ?? []).forEach((id) => allColoredIds.add(id));
+    if (run.coverage) covered = mergeCoverage(covered, run.coverage);
+    // Runs saved before coverage was recorded only know which streets they completed.
+    else (run.coloredSegmentIds ?? []).forEach((id) => completeFromOldRuns.add(id));
   }
-  // Recomputed from the runs that are left, so deleting a run can also take the flag back
-  // down — otherwise the map would keep showing a conquered flag on an area that no longer is.
   await updateArea(areaId, (a) => {
-    const coloredSegmentIds = Array.from(allColoredIds);
-    return { ...a, coloredSegmentIds, conquered: isConquered({ segments: a.segments, coloredSegmentIds }) };
+    const next: Area = { ...a, ...splitCoverage(a.segments, a.center, covered, completeFromOldRuns) };
+    next.conquered = isConquered(next);
+    return next;
   });
 }

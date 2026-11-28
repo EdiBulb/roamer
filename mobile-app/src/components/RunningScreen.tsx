@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SlideToResume } from './SlideToResume';
-import { Units, distanceUnit, formatDistance, formatDuration, formatPace, paceUnit } from '../utils/format';
+import { Units, distanceUnit, formatDistance, formatDuration, formatPace, formatStreetLength, paceUnit } from '../utils/format';
 
 interface Props {
   coveredKm: number;
@@ -10,14 +10,16 @@ interface Props {
   units: Units;
   // Name of the area being run in, or null for a run without an area.
   areaName?: string | null;
-  // Streets painted so far in this run. Ignored when there is no area.
-  paintedCount?: number;
+  // What this run has added to the area so far: metres of street painted, and streets completed.
+  // Ignored when there is no area.
+  paintedM?: number;
+  completedCount?: number;
   onPause: () => void;
   onResume: () => void;
   onFinish: () => void;
 }
 
-export function RunningScreen({ coveredKm, elapsedSeconds, isPaused, units, areaName, paintedCount = 0, onPause, onResume, onFinish }: Props) {
+export function RunningScreen({ coveredKm, elapsedSeconds, isPaused, units, areaName, paintedM = 0, completedCount = 0, onPause, onResume, onFinish }: Props) {
   const [showFinishModal, setShowFinishModal] = useState(false);
 
   return (
@@ -28,7 +30,8 @@ export function RunningScreen({ coveredKm, elapsedSeconds, isPaused, units, area
         <Text style={styles.areaName} numberOfLines={1}>{areaName ?? 'Free run'}</Text>
         {areaName ? (
           <Text style={styles.painted} testID="painted-count">
-            {paintedCount} street{paintedCount !== 1 ? 's' : ''} painted this run
+            {formatStreetLength(paintedM, units)} of new street painted
+            {completedCount > 0 ? ` · ${completedCount} street${completedCount !== 1 ? 's' : ''} completed` : ''}
           </Text>
         ) : (
           <Text style={styles.paintedMuted}>No area selected — streets are not painted</Text>
