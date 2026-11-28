@@ -5,6 +5,7 @@ import MapboxGL from '@rnmapbox/maps';
 import { MAPBOX_TOKEN, COLOR_NEW, COLOR_OVERLAP, COLOR_OUTSIDE } from '../constants';
 import { Area, Badge, Coordinate, RunRecord, RunRoute } from '../types';
 import { saveRunRecord } from '../services/storage';
+import { clearPendingRun } from '../services/bgTracking';
 import { getNewlyEarnedBadges } from '../services/badges';
 import { matchTraceToSegments } from '../services/overpassApi';
 import { getTotalColoredSegmentCount, setAreaConquered, updateAreaColoredSegments } from '../services/areaStorage';
@@ -103,7 +104,21 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, route, onHome, act
     setShowConquest(true);
   }
 
+  // Guards against a second tap while the first save is still writing (would save the run twice).
+  const savingRef = useRef(false);
+
   async function handleSave() {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    try {
+      await saveRun();
+    } catch (e) {
+      savingRef.current = false; // let the user retry
+      throw e;
+    }
+  }
+
+  async function saveRun() {
     const trace = gpsTrace && gpsTrace.length >= 2 ? gpsTrace : null;
 
     const record: RunRecord = {
@@ -136,6 +151,8 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, route, onHome, act
     }
 
     await saveRunRecord({ ...record, coloredSegmentIds: mergedColoredIds });
+    // The run is now in history — drop the unsaved copy so it isn't restored on next launch.
+    await clearPendingRun();
 
     const newTotal = await getTotalColoredSegmentCount();
     const earned = getNewlyEarnedBadges(prevTotal, newTotal);

@@ -124,7 +124,9 @@ TaskManager.defineTask(LOCATION_TASK, async ({ data, error }: TaskManager.TaskMa
 
 // Returns true if the OS background task started successfully (screen-off tracking OK).
 // Returns false if startLocationUpdatesAsync failed — caller should fall back to watchPositionAsync.
-export async function startBackgroundTracking(area: Area, firstCoord: Coordinate): Promise<boolean> {
+// area is null when the user runs without an Area — the run is still tracked (trace, distance),
+// there are just no segments to color.
+export async function startBackgroundTracking(area: Area | null, firstCoord: Coordinate): Promise<boolean> {
   await AsyncStorage.multiSet([
     [K.area,       JSON.stringify(area)],
     [K.zoneHits,   '{}'],
@@ -171,6 +173,9 @@ export async function resumeBackgroundTracking(): Promise<void> {
   ]);
   const pausedSoFar = pausedMsRaw ? parseInt(pausedMsRaw) : 0;
   const additionalPause = pauseStartRaw ? Date.now() - parseInt(pauseStartRaw) : 0;
+  // Drop the last known position so the gap between where the user paused and where
+  // they resumed is not counted as distance run.
+  await AsyncStorage.removeItem(K.lastCoord);
   await AsyncStorage.multiSet([
     [K.pausedMs, String(pausedSoFar + additionalPause)],
     [K.isPaused, 'false'],
@@ -195,7 +200,7 @@ export interface BgState {
 
 export async function readBgState(): Promise<BgState> {
   const results = await AsyncStorage.multiGet([
-    K.coloredIds, K.gpsTrace, K.coveredM, K.startTime, K.pausedMs,
+    K.coloredIds, K.gpsTrace, K.coveredM, K.startTime, K.pausedMs, K.isPaused, K.pauseStart,
   ]);
   const get = (key: string) => results.find(([k]) => k === key)?.[1] ?? null;
 
@@ -203,7 +208,12 @@ export async function readBgState(): Promise<BgState> {
   const gpsTrace: Coordinate[] = get(K.gpsTrace) ? JSON.parse(get(K.gpsTrace)!) : [];
   const coveredKm = get(K.coveredM) ? parseFloat(get(K.coveredM)!) / 1000 : 0;
   const startTime = get(K.startTime) ? parseInt(get(K.startTime)!) : Date.now();
-  const pausedMs = get(K.pausedMs) ? parseInt(get(K.pausedMs)!) : 0;
+  let pausedMs = get(K.pausedMs) ? parseInt(get(K.pausedMs)!) : 0;
+  // pausedMs only includes completed pauses. If a pause is still in progress (e.g. the
+  // user finishes the run while paused), exclude it too.
+  if (get(K.isPaused) === 'true' && get(K.pauseStart)) {
+    pausedMs += Math.max(0, Date.now() - parseInt(get(K.pauseStart)!));
+  }
   const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startTime - pausedMs) / 1000));
 
   return { coloredIds, gpsTrace, coveredKm, elapsedSeconds };
@@ -211,4 +221,35 @@ export async function readBgState(): Promise<BgState> {
 
 export async function clearBgState(): Promise<void> {
   await AsyncStorage.multiRemove(Object.values(K));
+}
+
+// ── Finished-but-unsaved run ──────────────────────────────────────────────────
+// Kept on disk between "End Run" and "Save" so the summary screen can be restored
+// if the app is closed before the user saves.
+
+const PENDING_RUN_KEY = '@roamer/pending_run';
+
+export interface PendingRun {
+  gpsTrace: Coordinate[];
+  coveredKm: number;
+  elapsedSeconds: number;
+  coloredIds: string[];
+  areaId: string | null;
+}
+
+export async function savePendingRun(run: PendingRun): Promise<void> {
+  await AsyncStorage.setItem(PENDING_RUN_KEY, JSON.stringify(run));
+}
+
+export async function loadPendingRun(): Promise<PendingRun | null> {
+  try {
+    const raw = await AsyncStorage.getItem(PENDING_RUN_KEY);
+    return raw ? (JSON.parse(raw) as PendingRun) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearPendingRun(): Promise<void> {
+  await AsyncStorage.removeItem(PENDING_RUN_KEY);
 }

@@ -34,6 +34,9 @@ import {
   readBgState,
   clearBgState,
   processLocationUpdate,
+  savePendingRun,
+  loadPendingRun,
+  clearPendingRun,
 } from '../services/bgTracking';
 
 function calcBearing(a: Coordinate, b: Coordinate): number {
@@ -241,6 +244,11 @@ export function RunScreen() {
   }, [isRunning]);
 
   async function handleStartRun() {
+    // Without a first GPS fix there is nothing to anchor the run to.
+    if (!location) {
+      Alert.alert('Still finding you', "We don't have your location yet. Wait a moment and try again.");
+      return;
+    }
     let granted = false;
     try {
       const result = await Location.getBackgroundPermissionsAsync();
@@ -297,7 +305,9 @@ export function RunScreen() {
     setGpsTrace([]);
     setLiveColoredIds(new Set());
 
-    if (area && startCoord) {
+    // Tracking must start even without an Area — otherwise no GPS trace is recorded
+    // and the finished run has nothing to show or save.
+    if (startCoord) {
       const bgStarted = await startBackgroundTracking(area, startCoord);
       if (!bgStarted) {
         // Background task unavailable — fall back to watchPositionAsync.
@@ -337,13 +347,45 @@ export function RunScreen() {
     setCoveredKm(state.coveredKm);
     setElapsedSeconds(state.elapsedSeconds);
     setLiveColoredIds(state.coloredIds);
+    // Persist the finished run before wiping the live tracking state, so it survives
+    // the app being closed on the summary screen before the user taps Save.
+    await savePendingRun({
+      gpsTrace: state.gpsTrace,
+      coveredKm: state.coveredKm,
+      elapsedSeconds: state.elapsedSeconds,
+      coloredIds: [...state.coloredIds],
+      areaId: activeAreaRef.current?.id ?? null,
+    });
     await clearBgState();
     setIsRunning(false);
     setIsPaused(false);
     setIsFinished(true);
   }
 
+  // Restore a finished run that was never saved (app closed on the summary screen).
+  useEffect(() => {
+    (async () => {
+      const pending = await loadPendingRun();
+      if (!pending || pending.gpsTrace.length === 0) return;
+      if (pending.areaId) {
+        const loaded = await loadAreas();
+        const area = loaded.find((a) => a.id === pending.areaId);
+        if (area) {
+          activeAreaIdRef.current = area.id;
+          setAreas(loaded);
+          setActiveArea(area);
+        }
+      }
+      setGpsTrace(pending.gpsTrace);
+      setCoveredKm(pending.coveredKm);
+      setElapsedSeconds(pending.elapsedSeconds);
+      setLiveColoredIds(new Set(pending.coloredIds));
+      setIsFinished(true);
+    })();
+  }, []);
+
   function handleHome() {
+    clearPendingRun();
     setIsFinished(false);
     setSimulatedLocation(null);
     setCoveredKm(0);
