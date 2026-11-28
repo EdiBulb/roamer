@@ -1,11 +1,15 @@
 import { useState } from 'react';
-import { Alert, Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Area } from '../types';
-import { deleteArea, renameArea, areAreasAdjacent } from '../services/areaStorage';
+import {
+  NoStreetsError, areAreasAdjacent, countRunsInArea, deleteArea, deleteAreaWithRuns, rebuildArea, renameArea,
+} from '../services/areaStorage';
 import { MergeLoadingWebView } from './MergeLoadingWebView';
 import { COLOR_NEW } from '../constants';
 import { areaPercent, areaProgress, formatPercent, isConquered as isAreaConquered } from '../utils/stats';
+import { distanceUnit, formatDistance } from '../utils/format';
+import { useSettings } from '../hooks/useSettings';
 
 interface Props {
   visible: boolean;
@@ -17,6 +21,10 @@ interface Props {
   onRenamed: (id: string, newName: string) => void;
   onDeleted: (id: string) => void;
   onMerge: (areaA: Area, areaB: Area, newName: string) => Promise<void>;
+  // The area's streets (and with them its progress) were worked out again.
+  onUpdated?: (area: Area) => void;
+  // The user wants to redraw this area's outline. Left out: the option is not offered.
+  onEditBoundary?: (area: Area) => void;
 }
 
 const ALL_LEVELS = [
@@ -35,10 +43,15 @@ function getAreaLevel(pct: number) {
   return ALL_LEVELS[0];
 }
 
-export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateNew, onClose, onRenamed, onDeleted, onMerge }: Props) {
+export function MyAreasSheet({
+  visible, areas, activeAreaId, onSelect, onCreateNew, onClose, onRenamed, onDeleted, onMerge, onUpdated, onEditBoundary,
+}: Props) {
   const insets = useSafeAreaInsets();
+  const { settings } = useSettings();
   const [editingArea, setEditingArea] = useState<Area | null>(null);
   const [editName, setEditName] = useState('');
+  // True while the area's street data is being fetched again; the edit card is locked meanwhile.
+  const [updating, setUpdating] = useState(false);
   const [levelModalArea, setLevelModalArea] = useState<Area | null>(null);
   const [mergeMode, setMergeMode] = useState(false);
   const [selectedForMerge, setSelectedForMerge] = useState<Area[]>([]);
@@ -105,26 +118,78 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
     setEditingArea(null);
   }
 
-  // Deleting removes all of the area's progress and cannot be undone, so it asks first.
-  function handleDelete() {
-    if (!editingArea) return;
+  // "3.4 km" / "2.1 mi" of street, in the units the app is set to.
+  const streetKm = (metres: number) => `${formatDistance(metres / 1000, settings.units, 1)} ${distanceUnit(settings.units)}`;
+
+  // Deleting removes all of the area's progress and cannot be undone, so it asks first — and
+  // when runs were recorded in the area, asks what should happen to them.
+  async function handleDelete() {
+    if (!editingArea || updating) return;
     const area = editingArea;
+    const runCount = await countRunsInArea(area.id);
+    const done = () => {
+      onDeleted(area.id);
+      setEditingArea(null);
+    };
+
+    if (runCount === 0) {
+      Alert.alert(`Delete "${area.name}"?`, "Its painted streets and progress will be removed. This can't be undone.", [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive', onPress: async () => { await deleteArea(area.id); done(); } },
+      ]);
+      return;
+    }
+
+    const one = runCount === 1;
     Alert.alert(
       `Delete "${area.name}"?`,
-      "Its painted streets and progress will be removed. Your runs stay in Discoveries. This can't be undone.",
+      "Its painted streets and progress will be removed. This can't be undone.\n\n" +
+        `${one ? '1 run was' : `${runCount} runs were`} recorded in this area. ` +
+        `Keep ${one ? 'it' : 'them'} in your history (without an area), or delete ${one ? 'it' : 'them'} too?`,
       [
         { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            await deleteArea(area.id);
-            onDeleted(area.id);
-            setEditingArea(null);
-          },
-        },
+        { text: one ? 'Keep run' : 'Keep runs', onPress: async () => { await deleteArea(area.id); done(); } },
+        { text: one ? 'Delete run too' : 'Delete runs too', style: 'destructive', onPress: async () => { await deleteAreaWithRuns(area.id); done(); } },
       ],
     );
+  }
+
+  // Fetches the map's current streets for the area and works its progress out again from the
+  // saved runs. Areas made before sidewalks and crossings were filtered out get clean data
+  // this way without being drawn again.
+  async function handleUpdateStreets() {
+    if (!editingArea || updating) return;
+    const area = editingArea;
+    const before = areaProgress(area);
+    setUpdating(true);
+    try {
+      const updated = await rebuildArea(area.id);
+      const after = areaProgress(updated);
+      onUpdated?.(updated);
+      setEditingArea(null);
+      Alert.alert(
+        'Street data updated',
+        `"${area.name}" now has ${streetKm(after.totalM)} of streets (it had ${streetKm(before.totalM)}). ` +
+          `Worked out again from your saved runs, your progress is ${formatPercent(after.fraction)} (it was ${formatPercent(before.fraction)}).`,
+      );
+    } catch (e) {
+      // rebuildArea saves nothing until the new streets have arrived, so the area is untouched.
+      Alert.alert(
+        "Couldn't update the streets",
+        e instanceof NoStreetsError
+          ? 'The map has no streets inside this area any more, so it was left as it was.'
+          : "The map data servers didn't respond, so nothing was changed. This is usually temporary — try again in a moment.",
+      );
+    } finally {
+      setUpdating(false);
+    }
+  }
+
+  function handleEditBoundary() {
+    if (!editingArea || updating) return;
+    const area = editingArea;
+    setEditingArea(null);
+    onEditBoundary?.(area);
   }
 
   const levelModalPct = levelModalArea ? areaPercent(levelModalArea) : 0;
@@ -139,7 +204,7 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
           <View style={styles.titleRow}>
             <Text style={styles.title}>My Areas</Text>
             {areas.length >= 2 && (
-              <TouchableOpacity onPress={handleMergeModeToggle} activeOpacity={0.7}>
+              <TouchableOpacity onPress={handleMergeModeToggle} activeOpacity={0.7} testID="merge-mode-button">
                 <Text style={[styles.mergeToggle, mergeMode && styles.mergeToggleActive]}>
                   {mergeMode ? 'Cancel' : '⊕ Merge'}
                 </Text>
@@ -195,12 +260,15 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
                       <Text style={[styles.areaName, isActive && !mergeMode && styles.areaNameActive, isSelected && styles.areaNameSelected]}>
                         {area.conquered ? '🚩 ' : ''}{area.name}
                       </Text>
-                      <Text style={styles.areaMeta}>{(progress.paintedM / 1000).toFixed(1)} of {(progress.totalM / 1000).toFixed(1)} km of streets</Text>
+                      <Text style={styles.areaMeta}>
+                        {formatDistance(progress.paintedM / 1000, settings.units, 1)} of {streetKm(progress.totalM)} of streets
+                      </Text>
                       <TouchableOpacity
                         style={[styles.levelChip, { borderColor: level.color }]}
                         onPress={() => { if (!mergeMode) setLevelModalArea(area); }}
                         hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                         activeOpacity={0.7}
+                        testID="area-level-chip"
                       >
                         <Text style={[styles.levelChipText, { color: level.color }]}>
                           {level.emoji} {level.label}
@@ -218,7 +286,7 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
             )}
           </ScrollView>
 
-          <Text style={styles.hint}>{mergeMode || areas.length === 0 ? '' : 'Hold an area to rename or delete it'}</Text>
+          <Text style={styles.hint}>{mergeMode || areas.length === 0 ? '' : 'Hold an area to rename it, update its streets, or delete it'}</Text>
 
           {!mergeMode && (
             <TouchableOpacity style={styles.createBtn} onPress={() => { onClose(); onCreateNew(); }} activeOpacity={0.8} testID="create-area-button">
@@ -252,7 +320,7 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
                 );
               })}
             </View>
-            <TouchableOpacity style={styles.levelModalClose} onPress={() => setLevelModalArea(null)}>
+            <TouchableOpacity style={styles.levelModalClose} onPress={() => setLevelModalArea(null)} testID="level-close-button">
               <Text style={styles.levelModalCloseText}>Close</Text>
             </TouchableOpacity>
           </TouchableOpacity>
@@ -267,6 +335,17 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
             <Text style={styles.mergeModalSub}>
               {selectedForMerge[0]?.name} + {selectedForMerge[1]?.name}
             </Text>
+            {/* Said before the merge, not after: the percentage usually drops, and merging cannot be undone. */}
+            {selectedForMerge.length === 2 && (
+              <View style={styles.mergeWarning} testID="merge-warning">
+                <Text style={styles.mergeWarningText}>
+                  The merged area also takes in the streets between the two, so its percentage can come out lower than either one has now. Under 80% it no longer counts as conquered until you paint more. Merging can't be undone.
+                </Text>
+                <Text style={styles.mergeWarningNow}>
+                  Now: {selectedForMerge.map((a) => `${a.name} ${formatPercent(areaProgress(a).fraction)}`).join(' · ')}
+                </Text>
+              </View>
+            )}
             <TextInput
               style={styles.renameInput}
               value={mergeName}
@@ -276,9 +355,10 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
               selectTextOnFocus
               returnKeyType="done"
               onSubmitEditing={handleConfirmMerge}
+              testID="merge-name-input"
             />
             <View style={styles.renameButtons}>
-              <TouchableOpacity style={styles.renameCancelBtn} onPress={() => { setMergeNameModal(false); setSelectedForMerge([]); }} activeOpacity={0.7}>
+              <TouchableOpacity style={styles.renameCancelBtn} onPress={() => { setMergeNameModal(false); setSelectedForMerge([]); }} activeOpacity={0.7} testID="merge-cancel-button">
                 <Text style={styles.renameCancelText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
@@ -286,6 +366,7 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
                 onPress={handleConfirmMerge}
                 disabled={!mergeName.trim() || merging}
                 activeOpacity={0.8}
+                testID="merge-confirm-button"
               >
                 <Text style={styles.renameSaveText}>{merging ? 'Merging…' : 'Merge'}</Text>
               </TouchableOpacity>
@@ -322,6 +403,7 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
                   setMergeMode(false);
                 }}
                 activeOpacity={0.7}
+                testID="merge-failed-cancel-button"
               >
                 <Text style={styles.renameCancelText}>Cancel</Text>
               </TouchableOpacity>
@@ -332,6 +414,7 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
                   handleConfirmMerge();
                 }}
                 activeOpacity={0.8}
+                testID="merge-retry-button"
               >
                 <Text style={styles.renameSaveText}>Try Again</Text>
               </TouchableOpacity>
@@ -340,8 +423,13 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
         </View>
       </Modal>
 
-      {/* Rename / Delete modal */}
-      <Modal visible={!!editingArea} transparent animationType="fade" onRequestClose={() => setEditingArea(null)}>
+      {/* Rename / update / delete modal */}
+      <Modal
+        visible={!!editingArea}
+        transparent
+        animationType="fade"
+        onRequestClose={() => { if (!updating) setEditingArea(null); }}
+      >
         <View style={styles.renameOverlay}>
           <View style={styles.renameCard}>
             <Text style={styles.renameTitle}>Edit Area</Text>
@@ -354,21 +442,65 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
               selectTextOnFocus
               returnKeyType="done"
               onSubmitEditing={handleSaveRename}
+              editable={!updating}
+              testID="area-rename-input"
             />
             <View style={styles.renameButtons}>
-              <TouchableOpacity style={styles.renameCancelBtn} onPress={() => setEditingArea(null)} activeOpacity={0.7}>
+              <TouchableOpacity
+                style={styles.renameCancelBtn}
+                onPress={() => setEditingArea(null)}
+                disabled={updating}
+                activeOpacity={0.7}
+                testID="area-edit-cancel-button"
+              >
                 <Text style={styles.renameCancelText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.renameSaveBtn, !editName.trim() && styles.renameSaveBtnDisabled]}
+                style={[styles.renameSaveBtn, (!editName.trim() || updating) && styles.renameSaveBtnDisabled]}
                 onPress={handleSaveRename}
-                disabled={!editName.trim()}
+                disabled={!editName.trim() || updating}
                 activeOpacity={0.8}
+                testID="area-rename-save-button"
               >
                 <Text style={styles.renameSaveText}>Save</Text>
               </TouchableOpacity>
             </View>
-            <TouchableOpacity style={styles.renameDeleteBtn} onPress={handleDelete} activeOpacity={0.8} testID="delete-area-button">
+
+            {/* Only areas with an outline can be fetched again (very old ones were circles). */}
+            {!!editingArea?.polygon && editingArea.polygon.length >= 3 && (
+              <View style={styles.dataSection}>
+                {updating ? (
+                  <View style={styles.updatingRow} testID="area-updating">
+                    <ActivityIndicator color={COLOR_NEW} />
+                    <Text style={styles.updatingText}>Fetching the latest streets and working out your progress again. This can take up to a minute…</Text>
+                  </View>
+                ) : (
+                  <>
+                    <View style={styles.dataButtons}>
+                      <TouchableOpacity style={styles.dataBtn} onPress={() => { handleUpdateStreets(); }} activeOpacity={0.8} testID="update-streets-button">
+                        <Text style={styles.dataBtnText}>Update street data</Text>
+                      </TouchableOpacity>
+                      {onEditBoundary && (
+                        <TouchableOpacity style={styles.dataBtn} onPress={handleEditBoundary} activeOpacity={0.8} testID="edit-boundary-button">
+                          <Text style={styles.dataBtnText}>Edit boundary</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                    <Text style={styles.dataHint}>
+                      Both fetch the latest map data for this area and work out your progress again from your saved runs.
+                    </Text>
+                  </>
+                )}
+              </View>
+            )}
+
+            <TouchableOpacity
+              style={[styles.renameDeleteBtn, updating && styles.renameDeleteBtnDisabled]}
+              onPress={handleDelete}
+              disabled={updating}
+              activeOpacity={0.8}
+              testID="delete-area-button"
+            >
               <Text style={styles.renameDeleteText}>Delete Area</Text>
             </TouchableOpacity>
           </View>
@@ -406,6 +538,9 @@ const styles = StyleSheet.create({
   mergeHint: { fontSize: 12, color: '#757575', marginBottom: 8, textAlign: 'center' },
   mergeError: { fontSize: 12, color: '#E53935', marginBottom: 6, textAlign: 'center' },
   mergeModalSub: { fontSize: 13, color: '#888', marginTop: -8 },
+  mergeWarning: { backgroundColor: '#FFF8E1', borderRadius: 12, padding: 12, gap: 6 },
+  mergeWarningText: { fontSize: 13, color: '#6D4C00', lineHeight: 18 },
+  mergeWarningNow: { fontSize: 13, color: '#6D4C00', fontWeight: '700' },
   mergeFailIcon: { fontSize: 36, textAlign: 'center', marginBottom: 8 },
   mergeFailBody: { fontSize: 14, color: '#666', textAlign: 'center', lineHeight: 20, marginTop: 6, marginBottom: 8 },
   list: { maxHeight: 340 },
@@ -558,4 +693,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   renameDeleteText: { fontSize: 15, fontWeight: '600', color: '#E53935' },
+  renameDeleteBtnDisabled: { opacity: 0.4 },
+  // Street data / boundary section of the edit card
+  dataSection: { borderTopWidth: 1, borderTopColor: '#F0F0F0', paddingTop: 16, gap: 8 },
+  dataButtons: { flexDirection: 'row', gap: 10 },
+  dataBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    paddingHorizontal: 6,
+    borderRadius: 12,
+    backgroundColor: '#F5F5F5',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dataBtnText: { fontSize: 14, fontWeight: '700', color: '#1A1A1A', textAlign: 'center' },
+  dataHint: { fontSize: 12, color: '#757575', lineHeight: 17 },
+  updatingRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  updatingText: { flex: 1, fontSize: 13, color: '#555', lineHeight: 18 },
 });

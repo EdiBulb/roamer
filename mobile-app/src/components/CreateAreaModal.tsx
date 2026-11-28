@@ -1,13 +1,14 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import {
-  Alert, Animated, ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, Platform, StyleSheet,
+  Alert, Animated, ActivityIndicator, Dimensions, Keyboard, KeyboardAvoidingView, Modal, Platform, StyleSheet,
   Text, TextInput, TouchableOpacity, View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MapboxGL from '@rnmapbox/maps';
 import { Coordinate, Area, RoadSegment } from '../types';
 import { fetchSegmentsInPolygon } from '../services/overpassApi';
-import { saveArea } from '../services/areaStorage';
+import { NoStreetsError, rebuildArea, saveArea } from '../services/areaStorage';
+import { MIN_QUERY_LENGTH, Place, searchPlaces } from '../services/placeSearch';
 import { MAPBOX_TOKEN, COLOR_NEW, COLOR_EXPLORED } from '../constants';
 import { polygonAreaKm2 } from '../utils/geo';
 
@@ -18,12 +19,20 @@ const MAX_AREA_KM2 = 20;
 
 MapboxGL.setAccessToken(MAPBOX_TOKEN);
 
+// Wait this long after the last keystroke before searching, so typing a name is one request.
+const SEARCH_DELAY_MS = 400;
+const SEARCH_BAR_HEIGHT = 46;
+
 interface Props {
   visible: boolean;
   location: Coordinate;
   existingAreas?: Area[];
+  // Set to change the outline of an area that already exists, instead of making a new one.
+  // The modal then opens on that area's outline and saves with onUpdated.
+  editArea?: Area | null;
   onClose: () => void;
   onCreated: (area: Area) => void;
+  onUpdated?: (area: Area) => void;
 }
 
 type Step = 'draw' | 'name';
@@ -46,14 +55,122 @@ function polygonRadiusKm(center: Coordinate, polygon: Coordinate[]): number {
   }));
 }
 
-export function CreateAreaModal({ visible, location, existingAreas, onClose, onCreated }: Props) {
+// The zoom level at which the whole outline fits across about two thirds of the screen.
+// (At zoom z one screen point covers 78271.5 × cos(latitude) / 2^z metres.)
+function zoomToFit(center: Coordinate, polygon: Coordinate[]): number {
+  const acrossM = Math.max(2 * polygonRadiusKm(center, polygon) * 1000, 100);
+  const pointsAcross = Dimensions.get('window').width * 0.65;
+  const zoom = Math.log2((78271.5 * Math.cos((center.latitude * Math.PI) / 180) * pointsAcross) / acrossM);
+  return Math.max(9, Math.min(17, zoom));
+}
+
+const sameOutline = (a: Coordinate[], b: Coordinate[]) =>
+  a.length === b.length && a.every((p, i) => p.latitude === b[i].latitude && p.longitude === b[i].longitude);
+
+export function CreateAreaModal({ visible, location, existingAreas, editArea, onClose, onCreated, onUpdated }: Props) {
   const insets = useSafeAreaInsets();
   const [step, setStep] = useState<Step>('draw');
   const [vertices, setVertices] = useState<Coordinate[]>([]);
   const [name, setName] = useState('');
   const [fetchStatus, setFetchStatus] = useState<'idle' | 'loading' | 'error'>('idle');
   const cameraRef = useRef<MapboxGL.Camera>(null);
+  const mapRef = useRef<MapboxGL.MapView>(null);
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
+  const editing = !!editArea;
+
+  // ── Place search ──
+  const [query, setQuery] = useState('');
+  const [places, setPlaces] = useState<Place[]>([]);
+  const [searchState, setSearchState] = useState<'idle' | 'searching' | 'empty' | 'failed'>('idle');
+  // Counts searches, so an answer that arrives after the text has changed again is ignored.
+  const searchSeq = useRef(0);
+  const [keyboardUp, setKeyboardUp] = useState(false);
+
+  useEffect(() => {
+    const shown = Keyboard.addListener('keyboardDidShow', () => setKeyboardUp(true));
+    const hidden = Keyboard.addListener('keyboardDidHide', () => setKeyboardUp(false));
+    return () => { shown.remove(); hidden.remove(); };
+  }, []);
+
+  useEffect(() => {
+    const text = query.trim();
+    const seq = ++searchSeq.current;
+    if (text.length < MIN_QUERY_LENGTH) {
+      setPlaces([]);
+      setSearchState('idle');
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setSearchState('searching');
+      try {
+        // Prefer places near what the map is showing — the user may have panned to another city.
+        const centre = await mapRef.current?.getCenter().catch(() => null);
+        const near = centre ? { latitude: centre[1], longitude: centre[0] } : location;
+        const found = await searchPlaces(text, near);
+        if (seq !== searchSeq.current) return;
+        setPlaces(found);
+        setSearchState(found.length > 0 ? 'idle' : 'empty');
+      } catch {
+        // No connection, or the service is down. Drawing still works without search, so this
+        // is a quiet note under the box rather than an alert.
+        if (seq !== searchSeq.current) return;
+        setPlaces([]);
+        setSearchState('failed');
+      }
+    }, SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  function closeSearchResults() {
+    searchSeq.current++; // an answer still on its way is no longer wanted
+    setPlaces([]);
+    setSearchState('idle');
+  }
+
+  function clearSearch() {
+    setQuery('');
+    closeSearchResults();
+  }
+
+  function goToPlace(place: Place) {
+    Keyboard.dismiss();
+    closeSearchResults();
+    if (place.bounds) {
+      cameraRef.current?.fitBounds(
+        [place.bounds.northEast.longitude, place.bounds.northEast.latitude],
+        [place.bounds.southWest.longitude, place.bounds.southWest.latitude],
+        60,
+        600,
+      );
+    } else {
+      cameraRef.current?.setCamera({
+        centerCoordinate: [place.coordinate.longitude, place.coordinate.latitude],
+        zoomLevel: 15,
+        animationDuration: 600,
+      });
+    }
+  }
+
+  // Where the map starts: on the area being edited, or on the user. Worked out once each time
+  // the modal opens and not tied to `location` after that — a camera that follows `location`
+  // drags the map back to the user on every GPS update while they are drawing somewhere else.
+  const initialCamera = useMemo(() => {
+    const outline = editArea?.polygon;
+    if (outline && outline.length >= 3) {
+      const center = polygonCenter(outline);
+      return { centerCoordinate: [center.longitude, center.latitude], zoomLevel: zoomToFit(center, outline) };
+    }
+    return { centerCoordinate: [location.longitude, location.latitude], zoomLevel: 14 };
+  }, [visible, editArea?.id]);
+
+  // Editing starts from the area's current outline and name.
+  useEffect(() => {
+    if (!visible || !editArea) return;
+    setStep('draw');
+    setVertices(editArea.polygon ?? []);
+    setName(editArea.name);
+    setFetchStatus('idle');
+  }, [visible, editArea?.id]);
 
   // Radar ring animated values (0 = ring start, 1 = ring end)
   const ring1Anim = useRef(new Animated.Value(0)).current;
@@ -125,11 +242,20 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
     setVertices([]);
     setName('');
     setFetchStatus('idle');
+    clearSearch();
   }
 
   function handleClose() {
     if (fetchStatus === 'loading') return; // the street lookup cannot be interrupted half-way
-    if (vertices.length >= 3) {
+    if (editArea) {
+      if (!sameOutline(vertices, editArea.polygon ?? [])) {
+        Alert.alert('Discard your changes?', `"${editArea.name}" will keep its current outline.`, [
+          { text: 'Keep editing', style: 'cancel' },
+          { text: 'Discard', style: 'destructive', onPress: () => { reset(); onClose(); } },
+        ]);
+        return;
+      }
+    } else if (vertices.length >= 3) {
       Alert.alert('Discard this area?', 'The shape you drew will be lost.', [
         { text: 'Keep drawing', style: 'cancel' },
         { text: 'Discard', style: 'destructive', onPress: () => { reset(); onClose(); } },
@@ -144,6 +270,13 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
 
   function handleMapPress(feature: GeoJSON.Feature) {
     if (step !== 'draw') return;
+    // While searching, a tap on the map puts the keyboard and the results away. It must not
+    // also drop a corner of the area wherever the finger happened to land.
+    if (keyboardUp || places.length > 0 || searchState !== 'idle') {
+      Keyboard.dismiss();
+      closeSearchResults();
+      return;
+    }
     const [lng, lat] = (feature.geometry as GeoJSON.Point).coordinates;
     setVertices((prev) => [...prev, { latitude: lat, longitude: lng }]);
   }
@@ -158,14 +291,47 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
       Alert.alert('That area is too big', `Areas can be up to ${MAX_AREA_KM2} km². This one is ${areaKm2.toFixed(1)} km² — try drawing a neighbourhood instead of a whole city.`);
       return;
     }
+    // A new area is named next; an edited one keeps its name and is saved straight away.
+    const next = editing ? confirmBoundaryUpdate : () => setStep('name');
     if (areaKm2 > WARN_AREA_KM2) {
       Alert.alert('Big area', `This area is ${areaKm2.toFixed(1)} km². Big areas take longer to load and a lot of running to conquer.`, [
         { text: 'Make it smaller', style: 'cancel' },
-        { text: 'Continue', onPress: () => setStep('name') },
+        { text: 'Continue', onPress: next },
       ]);
       return;
     }
-    setStep('name');
+    next();
+  }
+
+  function confirmBoundaryUpdate() {
+    if (!editArea) return;
+    Alert.alert(
+      `Update "${editArea.name}"?`,
+      'Roamer fetches the streets inside the new outline and works out your progress again from your saved runs. Streets left outside the outline lose their paint.',
+      [
+        { text: 'Keep editing', style: 'cancel' },
+        { text: 'Update', onPress: handleUpdateBoundary },
+      ],
+    );
+  }
+
+  async function handleUpdateBoundary() {
+    if (!editArea || vertices.length < 3) return;
+    setFetchStatus('loading');
+    try {
+      const updated = await rebuildArea(editArea.id, { polygon: vertices });
+      reset();
+      onUpdated?.(updated);
+    } catch (e) {
+      if (e instanceof NoStreetsError) {
+        setFetchStatus('idle');
+        Alert.alert('No streets found', "We couldn't find any streets or paths inside this outline, so the area was left as it was. Try a different shape.");
+        return;
+      }
+      // Nothing has been changed at this point — rebuildArea only saves once the streets arrive.
+      console.error('[CreateArea] boundary update failed:', e);
+      setFetchStatus('error');
+    }
   }
 
   async function handleCreate() {
@@ -204,14 +370,15 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
 
   async function handleRetry() {
     setFetchStatus('idle');
-    await handleCreate();
+    if (editing) await handleUpdateBoundary();
+    else await handleCreate();
   }
 
-  // GeoJSON for existing areas overlay
+  // GeoJSON for existing areas overlay (the area being edited is drawn as the shape itself)
   const existingAreasGeoJSON: GeoJSON.FeatureCollection = {
     type: 'FeatureCollection',
     features: (existingAreas ?? [])
-      .filter(a => a.polygon && a.polygon.length >= 3)
+      .filter(a => a.polygon && a.polygon.length >= 3 && a.id !== editArea?.id)
       .map(a => ({
         type: 'Feature' as const,
         properties: { name: a.name },
@@ -257,6 +424,7 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
         <View style={styles.container}>
           {/* Map */}
           <MapboxGL.MapView
+            ref={mapRef}
             style={styles.map}
             styleURL={MapboxGL.StyleURL.Street}
             scaleBarEnabled={false}
@@ -265,11 +433,7 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
             onPress={handleMapPress}
             testID="area-draw-map"
           >
-            <MapboxGL.Camera
-              ref={cameraRef}
-              centerCoordinate={[location.longitude, location.latitude]}
-              zoomLevel={14}
-            />
+            <MapboxGL.Camera ref={cameraRef} defaultSettings={initialCamera} />
 
             {/* User location */}
             <MapboxGL.UserLocation visible />
@@ -349,7 +513,7 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
           {step === 'draw' && (
           <>
           {/* Instruction header */}
-          <View style={[styles.header, { top: insets.top + 12, pointerEvents: 'none' }]}>
+          <View style={[styles.header, { top: insets.top + 12 + SEARCH_BAR_HEIGHT + 8, pointerEvents: 'none' }]}>
             <Text style={styles.headerText}>
               {draggingIndex !== null
                 ? 'Drag to new position — release to place'
@@ -357,8 +521,62 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
                 ? 'Tap on the map to draw your area'
                 : vertices.length < 3
                 ? `${vertices.length} point${vertices.length > 1 ? 's' : ''} — need at least 3`
+                : editing
+                ? `${areaKm2.toFixed(2)} km² — hold a dot to move it, tap the map to add one`
                 : `${areaKm2.toFixed(2)} km² — hold a dot to move it`}
             </Text>
+          </View>
+
+          {/* Place search — moves the map; the area is still drawn by hand */}
+          <View style={[styles.searchWrap, { top: insets.top + 12 }]}>
+            <View style={styles.searchBar}>
+              <TextInput
+                style={styles.searchInput}
+                placeholder="Search a place or address"
+                placeholderTextColor="#9E9E9E"
+                value={query}
+                onChangeText={setQuery}
+                autoCorrect={false}
+                returnKeyType="search"
+                onSubmitEditing={() => { if (places[0]) goToPlace(places[0]); }}
+                testID="area-search-input"
+              />
+              {searchState === 'searching' && <ActivityIndicator size="small" color="#757575" />}
+              {query.length > 0 && searchState !== 'searching' && (
+                <TouchableOpacity
+                  onPress={clearSearch}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  activeOpacity={0.6}
+                  accessibilityLabel="Clear search"
+                  testID="area-search-clear"
+                >
+                  <Text style={styles.searchClear}>✕</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+            {places.length > 0 && (
+              <View style={styles.searchResults}>
+                {places.map((place, i) => (
+                  <TouchableOpacity
+                    key={place.id}
+                    style={[styles.searchResult, i > 0 && styles.searchResultDivider]}
+                    onPress={() => goToPlace(place)}
+                    activeOpacity={0.7}
+                    testID={`area-search-result-${i}`}
+                  >
+                    <Text style={styles.searchResultName} numberOfLines={1}>{place.name}</Text>
+                    {place.detail !== '' && <Text style={styles.searchResultDetail} numberOfLines={1}>{place.detail}</Text>}
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+            {places.length === 0 && (searchState === 'empty' || searchState === 'failed') && (
+              <View style={styles.searchResults}>
+                <Text style={styles.searchNote} testID="area-search-note">
+                  {searchState === 'empty' ? 'No places found' : "Search isn't available right now"}
+                </Text>
+              </View>
+            )}
           </View>
 
           {/* Bottom controls */}
@@ -382,7 +600,7 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
               activeOpacity={0.8}
               testID="area-confirm-button"
             >
-              <Text style={styles.confirmText}>Confirm →</Text>
+              <Text style={styles.confirmText}>{editing ? 'Update →' : 'Confirm →'}</Text>
             </TouchableOpacity>
           </View>
           </>
@@ -443,13 +661,16 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
           <Text style={styles.errorIcon}>⚠️</Text>
           <Text style={styles.loadingTitle}>Couldn't fetch streets</Text>
           <Text style={styles.loadingSubtitle}>
-            {'The map data servers didn\'t respond.\nThis is usually temporary — try again in a moment.'}
+            {editing
+              ? 'The map data servers didn\'t respond, so nothing was changed.\nThis is usually temporary — try again in a moment.'
+              : 'The map data servers didn\'t respond.\nThis is usually temporary — try again in a moment.'}
           </Text>
           <View style={styles.retryButtons}>
             <TouchableOpacity
               style={styles.retryBackBtn}
               onPress={() => { setFetchStatus('idle'); setStep('draw'); }}
               activeOpacity={0.7}
+              testID="area-fetch-back-button"
             >
               <Text style={styles.retryBackText}>← Back</Text>
             </TouchableOpacity>
@@ -457,6 +678,7 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
               style={styles.retryBtn}
               onPress={handleRetry}
               activeOpacity={0.8}
+              testID="area-fetch-retry-button"
             >
               <Text style={styles.retryText}>Try Again</Text>
             </TouchableOpacity>
@@ -497,9 +719,11 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
             <Text style={styles.areaNamePillText}>{name}</Text>
           </View>
 
-          <Text style={styles.loadingTitle}>Fetching streets...</Text>
+          <Text style={styles.loadingTitle}>{editing ? 'Updating your area...' : 'Fetching streets...'}</Text>
           <Text style={styles.loadingSubtitle}>
-            {'Finding all roads inside your area\nThis can take up to a minute'}
+            {editing
+              ? 'Fetching the streets inside the new outline\nand working out your progress again'
+              : 'Finding all roads inside your area\nThis can take up to a minute'}
           </Text>
 
           {/* Bouncing dots */}
@@ -536,6 +760,39 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   headerText: { color: '#fff', fontSize: 14, fontWeight: '600', textAlign: 'center' },
+  searchWrap: { position: 'absolute', left: 16, right: 16 },
+  searchBar: {
+    height: SEARCH_BAR_HEIGHT,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.15,
+    shadowRadius: 4,
+    elevation: 4,
+  },
+  searchInput: { flex: 1, fontSize: 15, color: '#1A1A1A', paddingVertical: 0 },
+  searchClear: { fontSize: 15, color: '#757575', fontWeight: '700' },
+  searchResults: {
+    marginTop: 6,
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.15,
+    shadowRadius: 4,
+    elevation: 4,
+  },
+  searchResult: { paddingVertical: 10, paddingHorizontal: 14 },
+  searchResultDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#E0E0E0' },
+  searchResultName: { fontSize: 15, fontWeight: '600', color: '#1A1A1A' },
+  searchResultDetail: { fontSize: 12, color: '#757575', marginTop: 1 },
+  searchNote: { fontSize: 13, color: '#757575', paddingVertical: 12, paddingHorizontal: 14 },
   controls: {
     position: 'absolute',
     left: 16,

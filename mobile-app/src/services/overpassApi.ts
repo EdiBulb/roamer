@@ -11,7 +11,7 @@ export { matchTraceToSegments } from './matching';
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const cacheDir = () => dataDir('segments', 'cache');
 // v3: the cached streets are already filtered by isRunnableWay.
-const cacheFile = (key: string) => `segs_v3_${key}.json`;
+const cacheFile = (key: string) => `segs_v4_${key}.json`;
 
 export interface BBox { south: number; west: number; north: number; east: number }
 
@@ -77,14 +77,16 @@ const PAUSE_BETWEEN_ATTEMPTS_MS = 2500;
 // One round: every server is asked at once; resolves as soon as one answers, and only fails
 // once all of them have failed or timed out.
 function askAllServers(query: string, timeoutMs: number): Promise<any> {
-  const ask = (url: string) =>
-    Promise.race([
+  const ask = (url: string) => {
+    let timer: ReturnType<typeof setTimeout>;
+    return Promise.race([
       fetch(`${url}?data=${encodeURIComponent(query)}`, { method: 'GET', headers: REQUEST_HEADERS }).then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
         return res.json();
       }),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`Timeout from ${url}`)), timeoutMs)),
-    ]);
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Timeout from ${url}`)), timeoutMs); }),
+    ]).finally(() => clearTimeout(timer)); // an answered request must not leave its timeout running
+  };
 
   return new Promise((resolve, reject) => {
     const errors: string[] = [];
@@ -159,6 +161,8 @@ export function isRunnableWay(tags: OsmTags = {}): boolean {
   return true;
 }
 
+const ONEWAY_VALUES = ['yes', 'true', '1', '-1', 'reverse'];
+
 interface OverpassWay {
   type: string;
   id: number;
@@ -178,6 +182,8 @@ export function parseOverpassWays(elements: OverpassWay[] | undefined): RoadSegm
     };
     if (el.tags?.name) street.name = el.tags.name;
     if (Number(el.tags?.lanes) >= 4) street.wide = true;
+    // Roundabouts are one-way too, but their two sides are not the two halves of one road.
+    if (ONEWAY_VALUES.includes(el.tags?.oneway ?? '') && !el.tags?.junction) street.oneway = true;
     streets.push(street);
   }
   return streets;
@@ -234,10 +240,16 @@ function crossesOutline(line: Coordinate[], polygon: Coordinate[]): boolean {
   return false;
 }
 
-export async function fetchSegmentsInPolygon(polygon: Coordinate[]): Promise<RoadSegment[]> {
+export interface FetchStreetsOptions {
+  // Ask the map servers even when a recent copy is cached — for "update street data", where
+  // the whole point is to pick up what has changed since the area was made.
+  fresh?: boolean;
+}
+
+export async function fetchSegmentsInPolygon(polygon: Coordinate[], options: FetchStreetsOptions = {}): Promise<RoadSegment[]> {
   const bbox = bboxOf(polygon);
   const cacheKey = bboxCacheKey(bbox);
-  let allSegments = await readCache(cacheKey, bbox);
+  let allSegments = options.fresh ? null : await readCache(cacheKey, bbox);
 
   if (!allSegments) {
     // bbox query is faster server-side than poly; filter to polygon client-side

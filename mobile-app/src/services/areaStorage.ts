@@ -1,8 +1,9 @@
-import { Area, Coordinate, CoverageMap, RunRecord, TracePoint } from '../types';
-import { loadRunHistory, patchRunRecord } from './storage';
+import { Area, Coordinate, CoverageMap, RoadSegment, RunRecord, TracePoint } from '../types';
+import { deleteRunRecord, loadRunHistory, patchRunRecord } from './storage';
 import { fetchSegmentsInPolygon } from './overpassApi';
-import { completeStreetIds, coverTrace, isComplete, mergeCoverage, prepareStreets } from './matching';
-import { PaintPlan, isConquered } from '../utils/stats';
+import { coverTrace, isComplete, mergeCoverage, prepareStreets } from './matching';
+import { PaintPlan, isConquered, planRunPaint } from '../utils/stats';
+import { polygonCenter } from '../utils/geo';
 import { dataDir, deleteJsonFile, readAllJsonFiles, readJsonFile, writeJsonFile } from './fileStore';
 
 function haversineKm(a: Coordinate, b: Coordinate): number {
@@ -78,6 +79,40 @@ function splitCoverage(
   return { coloredSegmentIds: [...done], coverage };
 }
 
+// What a run's record says it did to its area.
+type RunPaint = Required<Pick<RunRecord, 'coverage' | 'coloredSegmentIds' | 'paintedM'>>;
+
+interface Repaint {
+  coloredSegmentIds: string[];
+  coverage: CoverageMap;
+  perRun: Map<string, RunPaint>;
+}
+
+// Works out from scratch what a set of runs paints on a set of streets, taking the runs
+// oldest first — the same sums the summary screen does as each run is saved. Used whenever
+// the streets change under the runs (two areas merged, new street data, a new outline): the
+// sample numbers in the old records belong to the old streets and mean nothing on the new ones.
+async function repaintFromRuns(segments: RoadSegment[], center: Coordinate, runs: RunRecord[]): Promise<Repaint> {
+  const streets = prepareStreets(segments, center.latitude);
+  const oldestFirst = [...runs].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  let painted = { segments, center, coloredSegmentIds: [] as string[], coverage: {} as CoverageMap };
+  const perRun = new Map<string, RunPaint>();
+  for (const run of oldestFirst) {
+    const trace = runTrace(run);
+    const runCoverage = trace.length >= 1 ? coverTrace(streets, trace) : {};
+    const plan = planRunPaint(painted, runCoverage);
+    perRun.set(run.id, { coverage: runCoverage, coloredSegmentIds: plan.newlyCompleted, paintedM: Math.round(plan.paintedM) });
+    painted = { ...painted, coloredSegmentIds: plan.coloredSegmentIds, coverage: plan.coverage };
+    // Matching a long run takes a moment. Pausing between runs lets the loading animation move.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  return { coloredSegmentIds: painted.coloredSegmentIds, coverage: painted.coverage, perRun };
+}
+
+function radiusKmOf(center: Coordinate, polygon: Coordinate[]): number {
+  return Math.round(Math.max(...polygon.map((p) => haversineKm(center, p))) * 10) / 10;
+}
+
 export async function mergeAreas(areaA: Area, areaB: Area, newName: string): Promise<Area> {
   const allVertices = [...(areaA.polygon ?? [areaA.center]), ...(areaB.polygon ?? [areaB.center])];
   const hullPolygon = convexHull(allVertices);
@@ -87,28 +122,16 @@ export async function mergeAreas(areaA: Area, areaB: Area, newName: string): Pro
   const allRuns = await loadRunHistory();
   const relevantRuns = allRuns.filter(r => r.areaId === areaA.id || r.areaId === areaB.id);
 
-  const centerLat = hullPolygon.reduce((s, c) => s + c.latitude, 0) / hullPolygon.length;
-  const centerLng = hullPolygon.reduce((s, c) => s + c.longitude, 0) / hullPolygon.length;
-  const center: Coordinate = { latitude: centerLat, longitude: centerLng };
-  const radiusKm = Math.max(...hullPolygon.map(p => haversineKm(center, p)));
+  const center = polygonCenter(hullPolygon);
 
   // The merged area has its own streets, so every run's route is matched against them again.
-  const streets = prepareStreets(newSegments, center.latitude);
-  let covered: CoverageMap = {};
-  const perRun = new Map<string, CoverageMap>();
-  for (const run of relevantRuns) {
-    const trace = runTrace(run);
-    const runCoverage = trace.length >= 1 ? coverTrace(streets, trace) : {};
-    perRun.set(run.id, runCoverage);
-    covered = mergeCoverage(covered, runCoverage);
-  }
-  const painted = splitCoverage(newSegments, center, covered);
+  const painted = await repaintFromRuns(newSegments, center, relevantRuns);
 
   const newArea: Area = {
     id: String(Date.now()),
     name: newName,
     center,
-    radiusKm: Math.round(radiusKm * 10) / 10,
+    radiusKm: radiusKmOf(center, hullPolygon),
     polygon: hullPolygon,
     segments: newSegments,
     coloredSegmentIds: painted.coloredSegmentIds,
@@ -118,12 +141,7 @@ export async function mergeAreas(areaA: Area, areaB: Area, newName: string): Pro
   newArea.conquered = isConquered(newArea);
 
   for (const run of relevantRuns) {
-    const runCoverage = perRun.get(run.id) ?? {};
-    await patchRunRecord(run.id, {
-      areaId: newArea.id,
-      coverage: runCoverage,
-      coloredSegmentIds: completeStreetIds(streets, runCoverage),
-    });
+    await patchRunRecord(run.id, { areaId: newArea.id, ...painted.perRun.get(run.id) });
   }
 
   await deleteArea(areaA.id);
@@ -131,6 +149,58 @@ export async function mergeAreas(areaA: Area, areaB: Area, newName: string): Pro
   await saveArea(newArea);
 
   return newArea;
+}
+
+// Thrown by rebuildArea when the map data has no streets inside the outline. Nothing is
+// changed: an area with no streets could never be painted.
+export class NoStreetsError extends Error {
+  constructor() {
+    super('No streets inside this outline');
+    this.name = 'NoStreetsError';
+  }
+}
+
+export interface RebuildOptions {
+  // A new outline for the area. Left out: the outline stays and only the street data is renewed.
+  polygon?: Coordinate[];
+}
+
+// Gives an area the map's current streets (and optionally a new outline), then works out its
+// painted streets again from the saved routes of its runs. This is how an area made with
+// older street data — sidewalks and crossings counted as streets — gets the cleaned-up data.
+//
+// The streets are fetched first and nothing is written until they have arrived, so a failed
+// download (it throws) leaves the area and its runs exactly as they were.
+export async function rebuildArea(areaId: string, options: RebuildOptions = {}): Promise<Area> {
+  const current = (await loadAreas()).find((a) => a.id === areaId);
+  if (!current) throw new Error(`Area ${areaId} does not exist`);
+  const polygon = options.polygon ?? current.polygon;
+  if (!polygon || polygon.length < 3) throw new Error('This area has no outline to fetch streets for');
+
+  // Always from the servers, never the cached copy: the point is to pick up what has changed.
+  const segments = await fetchSegmentsInPolygon(polygon, { fresh: true });
+  if (segments.length === 0) throw new NoStreetsError();
+
+  // A new outline moves the centre, and with it the grid the street samples are numbered on.
+  // That is fine here because every number is worked out again below.
+  const center = options.polygon ? polygonCenter(polygon) : current.center;
+  const runs = (await loadRunHistory()).filter((r) => r.areaId === areaId);
+  const painted = await repaintFromRuns(segments, center, runs);
+
+  const rebuilt: Area = {
+    ...current,
+    center,
+    radiusKm: options.polygon ? radiusKmOf(center, polygon) : current.radiusKm,
+    polygon,
+    segments,
+    coloredSegmentIds: painted.coloredSegmentIds,
+    coverage: painted.coverage,
+  };
+  rebuilt.conquered = isConquered(rebuilt);
+
+  await saveArea(rebuilt);
+  for (const run of runs) await patchRunRecord(run.id, painted.perRun.get(run.id)!);
+  return rebuilt;
 }
 
 // One JSON file per area: <documents>/areas/<id>.json
@@ -190,10 +260,23 @@ export async function renameArea(id: string, newName: string): Promise<void> {
   await updateArea(id, (a) => ({ ...a, name: newName }));
 }
 
+// Deletes the area only. Its runs stay in history, no longer belonging to any area.
 export async function deleteArea(id: string): Promise<void> {
   const existing = await loadAreas();
   deleteJsonFile(areasDir(), fileName(id));
   cache = existing.filter((a) => a.id !== id);
+}
+
+export async function countRunsInArea(id: string): Promise<number> {
+  return (await loadRunHistory()).filter((r) => r.areaId === id).length;
+}
+
+// Deletes the area and every run recorded in it. Returns how many runs were deleted.
+export async function deleteAreaWithRuns(id: string): Promise<number> {
+  const runs = (await loadRunHistory()).filter((r) => r.areaId === id);
+  for (const run of runs) await deleteRunRecord(run.id);
+  await deleteArea(id);
+  return runs.length;
 }
 
 export async function getTotalColoredSegmentCount(): Promise<number> {

@@ -14,6 +14,11 @@ import { XY, distPointToSegment, distXY, makeProjector, makeUnprojector, slicePo
 //
 // Very short pieces (under SHORT_SEGMENT_M) have no meaningful direction; passing close by is
 // enough for those.
+//
+// A road with a median is mapped as two one-way lines, one per direction. A runner on one
+// footpath is next to only one of them, and nobody thinks of the far side as a different
+// street — so the two lines are linked sample by sample ("twins"), and covering a sample on
+// one covers its twin on the other.
 
 export const MATCH_TOLERANCE_M = 20;   // GPS is rarely better than ~10 m between buildings
 export const SAMPLE_SPACING_M = 10;
@@ -33,6 +38,12 @@ export const HEADING_TAIL = 6;
 // On roads with four or more lanes the footpath is 10–15 m from the centre line before any
 // GPS error; they get this much extra tolerance.
 export const WIDE_ROAD_EXTRA_M = 6;
+// The two halves of a divided road are at most this far apart…
+export const TWIN_MAX_M = 40;
+// …and at least this far (closer than that it is the same line drawn twice).
+const TWIN_MIN_M = 3;
+// They run parallel: within about 45° of each other, in either direction.
+const TWIN_PARALLEL_COS = 0.7;
 
 // A point on a street together with the street's direction there (unit vector).
 export interface Sample extends XY { tx: number; ty: number }
@@ -84,7 +95,12 @@ export interface Street {
   directional: boolean;
   extraToleranceM: number;
   minX: number; maxX: number; minY: number; maxY: number;
+  // For one half of a divided road: for each sample, the matching sample on the other half
+  // (null where the other half has none nearby).
+  twins?: (Twin | null)[];
 }
+
+interface Twin { street: Street; index: number }
 
 export interface PreparedStreets {
   list: Street[];
@@ -107,6 +123,8 @@ export function prepareStreets(segments: RoadSegment[], refLatitude: number): Pr
   const project = makeProjector(refLatitude);
   const list: Street[] = [];
   let totalLengthM = 0;
+  // One-way streets by name: the candidates for being one half of a divided road.
+  const onewayByName = new Map<string, Street[]>();
   for (const seg of segments) {
     if (seg.coordinates.length < 2) continue;
     const line = seg.coordinates.map(project);
@@ -119,14 +137,20 @@ export function prepareStreets(segments: RoadSegment[], refLatitude: number): Pr
       if (p.y < minY) minY = p.y;
       if (p.y > maxY) maxY = p.y;
     }
-    list.push({
+    const street: Street = {
       id: seg.id, line, samples, lengthM,
       directional: lengthM >= SHORT_SEGMENT_M,
       extraToleranceM: seg.wide ? WIDE_ROAD_EXTRA_M : 0,
       minX, maxX, minY, maxY,
-    });
+    };
+    list.push(street);
     totalLengthM += lengthM;
+    if (seg.oneway && seg.name) {
+      if (!onewayByName.has(seg.name)) onewayByName.set(seg.name, []);
+      onewayByName.get(seg.name)!.push(street);
+    }
   }
+  for (const sameName of onewayByName.values()) linkTwins(sameName);
   const prepared: PreparedStreets = {
     list,
     byId: new Map(list.map((s) => [s.id, s])),
@@ -140,6 +164,35 @@ export function prepareStreets(segments: RoadSegment[], refLatitude: number): Pr
 
 export function streetsOfArea(area: { segments: RoadSegment[]; center: Coordinate }): PreparedStreets {
   return prepareStreets(area.segments, area.center.latitude);
+}
+
+// Links the samples of one-way streets that share a name and run side by side.
+function linkTwins(streets: Street[]): void {
+  if (streets.length < 2) return;
+  for (const street of streets) {
+    for (const other of streets) {
+      if (other === street) continue;
+      if (street.maxX + TWIN_MAX_M < other.minX || street.minX - TWIN_MAX_M > other.maxX) continue;
+      if (street.maxY + TWIN_MAX_M < other.minY || street.minY - TWIN_MAX_M > other.maxY) continue;
+      for (let i = 0; i < street.samples.length; i++) {
+        const s = street.samples[i];
+        const current = street.twins?.[i];
+        let best = current ? distXY(s, current.street.samples[current.index]) : TWIN_MAX_M;
+        for (let j = 0; j < other.samples.length; j++) {
+          const o = other.samples[j];
+          const d = distXY(s, o);
+          if (d >= best || d < TWIN_MIN_M) continue;
+          if (Math.abs(s.tx * o.tx + s.ty * o.ty) < TWIN_PARALLEL_COS) continue;
+          // Beside this sample, not further along the road: two one-way streets that meet end
+          // to end are not halves of one road.
+          if (Math.abs((o.x - s.x) * s.tx + (o.y - s.y) * s.ty) > SAMPLE_SPACING_M) continue;
+          best = d;
+          if (!street.twins) street.twins = new Array(street.samples.length).fill(null);
+          street.twins[i] = { street: other, index: j };
+        }
+      }
+    }
+  }
 }
 
 // ── Covering samples ──────────────────────────────────────────────────────────
@@ -213,8 +266,17 @@ export function coverStep(
       if (!hits) hits = coverage[street.id] = [];
       hits.push(i);
       added = true;
+      // The other half of a divided road is covered along with this one.
+      const twin = street.twins?.[i];
+      if (twin) {
+        const twinHits = coverage[twin.street.id] ?? (coverage[twin.street.id] = []);
+        if (!twinHits.includes(twin.index)) {
+          twinHits.push(twin.index);
+          if (!touched.includes(twin.street.id)) touched.push(twin.street.id);
+        }
+      }
     }
-    if (added) touched.push(street.id);
+    if (added && !touched.includes(street.id)) touched.push(street.id);
   }
   return touched;
 }
