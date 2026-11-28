@@ -1,5 +1,7 @@
 import { Modal, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
-import { AppSettings, AnnounceDistance, Units, VoiceFrequency } from '../hooks/useSettings';
+import { AppSettings, Units } from '../hooks/useSettings';
+
+const APP_VERSION: string = require('../../package.json').version;
 
 interface Props {
   visible: boolean;
@@ -28,6 +30,7 @@ function SegmentedControl<T extends string | number>({
       {options.map((opt, i) => (
         <TouchableOpacity
           key={String(opt)}
+          testID={`segment-${String(opt)}`}
           style={[styles.segmentBtn, value === opt && styles.segmentBtnActive]}
           onPress={() => onChange(opt)}
           activeOpacity={0.7}
@@ -55,39 +58,16 @@ export function SettingsModal({ visible, settings, onUpdate, onClose }: Props) {
           <SectionTitle label="🔊  Voice" />
 
           <View style={styles.row}>
-            <Text style={styles.rowLabel}>Voice guidance</Text>
+            <Text style={styles.rowLabel}>Voice alerts</Text>
             <Switch
               value={settings.voiceEnabled}
               onValueChange={(v) => onUpdate({ voiceEnabled: v })}
               trackColor={{ true: '#4CAF50' }}
               thumbColor="#fff"
+              testID="voice-alerts-switch"
             />
           </View>
-
-          {settings.voiceEnabled && (
-            <>
-              <Text style={styles.rowLabel}>Frequency</Text>
-              <SegmentedControl<VoiceFrequency>
-                options={['minimal', 'normal', 'chatty']}
-                value={settings.voiceFrequency}
-                onChange={(v) => onUpdate({ voiceFrequency: v })}
-                labels={['Minimal', 'Normal', 'Chatty']}
-              />
-              <Text style={styles.hint}>
-                {settings.voiceFrequency === 'minimal' && 'Turn instructions + off-route alerts'}
-                {settings.voiceFrequency === 'normal' && 'Turns + waypoint arrivals'}
-                {settings.voiceFrequency === 'chatty' && 'Turns + waypoints + km milestones'}
-              </Text>
-
-              <Text style={styles.rowLabel}>Announce turns</Text>
-              <SegmentedControl<AnnounceDistance>
-                options={[30, 50, 100]}
-                value={settings.announceDistanceM}
-                onChange={(v) => onUpdate({ announceDistanceM: v })}
-                labels={['30m', '50m', '100m']}
-              />
-            </>
-          )}
+          <Text style={styles.hint}>Tells you out loud when you leave or re-enter your area during a run.</Text>
 
           {/* ── General ── */}
           <SectionTitle label="⚙️  General" />
@@ -99,6 +79,8 @@ export function SettingsModal({ visible, settings, onUpdate, onClose }: Props) {
             onChange={(v) => onUpdate({ units: v })}
             labels={['km', 'miles']}
           />
+
+          <Text style={styles.version}>Roamer {APP_VERSION}</Text>
 
         </ScrollView>
       </View>
@@ -186,7 +168,13 @@ const styles = StyleSheet.create({
   },
   hint: {
     fontSize: 12,
-    color: '#BDBDBD',
+    color: '#757575',
     marginTop: -4,
+  },
+  version: {
+    fontSize: 12,
+    color: '#9E9E9E',
+    textAlign: 'center',
+    marginTop: 16,
   },
 });

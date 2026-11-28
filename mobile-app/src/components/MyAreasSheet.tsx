@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Area } from '../types';
 import { deleteArea, renameArea, areAreasAdjacent } from '../services/areaStorage';
@@ -107,11 +107,26 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
     setEditingArea(null);
   }
 
-  async function handleDelete() {
+  // Deleting removes all of the area's progress and cannot be undone, so it asks first.
+  function handleDelete() {
     if (!editingArea) return;
-    await deleteArea(editingArea.id);
-    onDeleted(editingArea.id);
-    setEditingArea(null);
+    const area = editingArea;
+    Alert.alert(
+      `Delete "${area.name}"?`,
+      "Its painted streets and progress will be removed. Your runs stay in Discoveries. This can't be undone.",
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            await deleteArea(area.id);
+            onDeleted(area.id);
+            setEditingArea(null);
+          },
+        },
+      ],
+    );
   }
 
   const levelModalPct = levelModalArea
@@ -127,7 +142,7 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
           <View style={styles.handle} />
           <View style={styles.titleRow}>
             <Text style={styles.title}>My Areas</Text>
-            {areas.length >= 1 && (
+            {areas.length >= 2 && (
               <TouchableOpacity onPress={handleMergeModeToggle} activeOpacity={0.7}>
                 <Text style={[styles.mergeToggle, mergeMode && styles.mergeToggleActive]}>
                   {mergeMode ? 'Cancel' : '⊕ Merge'}
@@ -138,7 +153,9 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
 
           {mergeMode && (
             <Text style={styles.mergeHint}>
-              {selectedForMerge.length === 0
+              {conqueredAreas.length < 2
+                ? 'To merge, you need two areas that are each 80%+ explored and next to each other.'
+                : selectedForMerge.length === 0
                 ? 'Only areas 80%+ explored are shown.\nSelect one to merge.'
                 : 'Select a second area to merge with.'}
             </Text>
@@ -161,6 +178,7 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
                 return (
                   <TouchableOpacity
                     key={area.id}
+                    testID="area-card"
                     style={[
                       styles.areaCard,
                       isActive && !mergeMode && styles.areaCardActive,
@@ -182,7 +200,7 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
                       <Text style={[styles.areaName, isActive && !mergeMode && styles.areaNameActive, isSelected && styles.areaNameSelected]}>
                         {area.conquered ? '🚩 ' : ''}{area.name}
                       </Text>
-                      <Text style={styles.areaMeta}>{area.radiusKm} km radius · {area.segments.length} streets</Text>
+                      <Text style={styles.areaMeta}>{area.segments.length} streets · {Number(area.radiusKm).toFixed(1)} km radius</Text>
                       <TouchableOpacity
                         style={[styles.levelChip, { borderColor: level.color }]}
                         onPress={() => { if (!mergeMode) setLevelModalArea(area); }}
@@ -205,10 +223,10 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
             )}
           </ScrollView>
 
-          <Text style={styles.hint}>{mergeMode ? '' : 'Hold an area to rename it'}</Text>
+          <Text style={styles.hint}>{mergeMode || areas.length === 0 ? '' : 'Hold an area to rename or delete it'}</Text>
 
           {!mergeMode && (
-            <TouchableOpacity style={styles.createBtn} onPress={() => { onClose(); onCreateNew(); }} activeOpacity={0.8}>
+            <TouchableOpacity style={styles.createBtn} onPress={() => { onClose(); onCreateNew(); }} activeOpacity={0.8} testID="create-area-button">
               <Text style={styles.createBtnText}>＋  Create New Area</Text>
             </TouchableOpacity>
           )}
@@ -331,7 +349,7 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
       <Modal visible={!!editingArea} transparent animationType="fade" onRequestClose={() => setEditingArea(null)}>
         <View style={styles.renameOverlay}>
           <View style={styles.renameCard}>
-            <Text style={styles.renameTitle}>Rename Area</Text>
+            <Text style={styles.renameTitle}>Edit Area</Text>
             <TextInput
               style={styles.renameInput}
               value={editName}
@@ -355,7 +373,7 @@ export function MyAreasSheet({ visible, areas, activeAreaId, onSelect, onCreateN
                 <Text style={styles.renameSaveText}>Save</Text>
               </TouchableOpacity>
             </View>
-            <TouchableOpacity style={styles.renameDeleteBtn} onPress={handleDelete} activeOpacity={0.8}>
+            <TouchableOpacity style={styles.renameDeleteBtn} onPress={handleDelete} activeOpacity={0.8} testID="delete-area-button">
               <Text style={styles.renameDeleteText}>Delete Area</Text>
             </TouchableOpacity>
           </View>
@@ -390,14 +408,14 @@ const styles = StyleSheet.create({
   title: { fontSize: 20, fontWeight: '800', color: '#1A1A1A' },
   mergeToggle: { fontSize: 14, fontWeight: '700', color: '#888', paddingVertical: 4, paddingHorizontal: 8 },
   mergeToggleActive: { color: COLOR_NEW },
-  mergeHint: { fontSize: 12, color: '#888', marginBottom: 8, textAlign: 'center' },
+  mergeHint: { fontSize: 12, color: '#757575', marginBottom: 8, textAlign: 'center' },
   mergeError: { fontSize: 12, color: '#E53935', marginBottom: 6, textAlign: 'center' },
   mergeModalSub: { fontSize: 13, color: '#888', marginTop: -8 },
   mergeFailIcon: { fontSize: 36, textAlign: 'center', marginBottom: 8 },
   mergeFailBody: { fontSize: 14, color: '#666', textAlign: 'center', lineHeight: 20, marginTop: 6, marginBottom: 8 },
   list: { maxHeight: 340 },
-  empty: { fontSize: 14, color: '#BDBDBD', textAlign: 'center', paddingVertical: 24 },
-  hint: { fontSize: 11, color: '#BDBDBD', textAlign: 'center', marginTop: 8, marginBottom: 4 },
+  empty: { fontSize: 14, color: '#757575', textAlign: 'center', paddingVertical: 24 },
+  hint: { fontSize: 12, color: '#757575', textAlign: 'center', marginTop: 8, marginBottom: 4 },
   areaCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -425,7 +443,7 @@ const styles = StyleSheet.create({
   areaCardLeft: { flex: 1, gap: 4 },
   areaName: { fontSize: 16, fontWeight: '700', color: '#1A1A1A' },
   areaNameActive: { color: COLOR_NEW },
-  areaMeta: { fontSize: 12, color: '#BDBDBD' },
+  areaMeta: { fontSize: 12, color: '#757575' },
   levelChip: {
     alignSelf: 'flex-start',
     borderWidth: 1.5,
@@ -436,7 +454,7 @@ const styles = StyleSheet.create({
   },
   levelChipText: { fontSize: 12, fontWeight: '700' },
   areaCardRight: { alignItems: 'center', gap: 4, marginLeft: 12 },
-  areaPct: { fontSize: 18, fontWeight: '800', color: '#BDBDBD' },
+  areaPct: { fontSize: 18, fontWeight: '800', color: '#757575' },
   areaPctActive: { color: COLOR_NEW },
   activeDot: {
     width: 8,
@@ -484,7 +502,7 @@ const styles = StyleSheet.create({
   levelInfo: { flex: 1 },
   levelLabel: { fontSize: 15, fontWeight: '600' },
   levelLabelBold: { fontWeight: '800' },
-  levelReq: { fontSize: 11, color: '#BDBDBD', marginTop: 1 },
+  levelReq: { fontSize: 11, color: '#757575', marginTop: 1 },
   currentBadge: { fontSize: 11, fontWeight: '800', letterSpacing: 0.5 },
   levelModalClose: {
     marginTop: 12,

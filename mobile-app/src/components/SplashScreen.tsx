@@ -41,7 +41,7 @@ export function SplashScreen({ onFinish }: Props) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0D1A0D',
+    backgroundColor: '#0D1B2A',
     alignItems: 'center',
     justifyContent: 'center',
   },

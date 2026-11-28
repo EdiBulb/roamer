@@ -1,6 +1,7 @@
 import { Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { MAPBOX_TOKEN } from '../constants';
 import { Coordinate, RunRecord } from '../types';
+import { Units, distanceUnit, formatDistance, formatDuration, formatPace, paceUnit } from '../utils/format';
 
 function coordsToStr(coords: Coordinate[]): string {
   return coords.map(c => `[${c.longitude},${c.latitude}]`).join(',');
@@ -8,29 +9,17 @@ function coordsToStr(coords: Coordinate[]): string {
 
 interface Props {
   record: RunRecord;
+  units: Units;
+  areaName?: string;
   onPress?: () => void;
 }
 
-function formatTime(seconds: number): string {
-  const m = Math.floor(seconds / 60).toString().padStart(2, '0');
-  const s = (seconds % 60).toString().padStart(2, '0');
-  return `${m}:${s}`;
-}
-
-function formatPace(distKm: number, seconds: number): string {
-  if (distKm < 0.01) return '--:--';
-  const paceSeconds = seconds / distKm;
-  const m = Math.floor(paceSeconds / 60).toString().padStart(2, '0');
-  const s = Math.floor(paceSeconds % 60).toString().padStart(2, '0');
-  return `${m}:${s}`;
-}
-
+// Date and time of day — two runs on the same day often share the same default name.
 function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  const d = new Date(iso);
+  const date = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  return `${date}, ${time}`;
 }
 
 function sampleCoords(coords: Coordinate[], maxPoints: number): Coordinate[] {
@@ -44,28 +33,20 @@ function sampleCoords(coords: Coordinate[], maxPoints: number): Coordinate[] {
   return sampled;
 }
 
-function buildStaticMapUrl(coordinates: Coordinate[], newStreetSegments?: Coordinate[][]): string | null {
-  if (!coordinates || coordinates.length === 0) return null;
+// A line needs at least two points; a run with a single recorded position has no route to draw.
+export function buildStaticMapUrl(coordinates: Coordinate[]): string | null {
+  if (!coordinates || coordinates.length < 2) return null;
   const sampled = sampleCoords(coordinates, 50);
-  const fullRouteGeoJSON = `{"type":"Feature","properties":{"stroke":"#4CAF50","stroke-width":3},"geometry":{"type":"LineString","coordinates":[${coordsToStr(sampled)}]}}`;
-  let overlays = `geojson(${encodeURIComponent(fullRouteGeoJSON)})`;
-
-  if (newStreetSegments && newStreetSegments.length > 0) {
-    const capped = newStreetSegments.slice(0, 8);
-    const sampledSegs = capped.map(seg => sampleCoords(seg, 5));
-    const multiCoords = sampledSegs.map(seg => `[${coordsToStr(seg)}]`).join(',');
-    const newGeoJSON = `{"type":"Feature","properties":{"stroke":"#F44336","stroke-width":3},"geometry":{"type":"MultiLineString","coordinates":[${multiCoords}]}}`;
-    overlays += `,geojson(${encodeURIComponent(newGeoJSON)})`;
-  }
-
-  return `https://api.mapbox.com/styles/v1/mapbox/streets-v12/static/${overlays}/auto/400x220@2x?padding=40&access_token=${MAPBOX_TOKEN}`;
+  const routeGeoJSON = `{"type":"Feature","properties":{"stroke":"#4CAF50","stroke-width":3},"geometry":{"type":"LineString","coordinates":[${coordsToStr(sampled)}]}}`;
+  return `https://api.mapbox.com/styles/v1/mapbox/streets-v12/static/geojson(${encodeURIComponent(routeGeoJSON)})/auto/400x220@2x?padding=40&access_token=${MAPBOX_TOKEN}`;
 }
 
-export function RunCard({ record, onPress }: Props) {
-  const mapUrl = buildStaticMapUrl(record.routeCoordinates, record.newStreetSegments);
+export function RunCard({ record, units, areaName, onPress }: Props) {
+  const mapUrl = buildStaticMapUrl(record.routeCoordinates);
+  const painted = record.coloredSegmentIds?.length ?? 0;
 
   return (
-    <TouchableOpacity style={styles.card} onPress={onPress} activeOpacity={0.92}>
+    <TouchableOpacity style={styles.card} onPress={onPress} activeOpacity={0.92} testID="run-card">
       <Image
         source={mapUrl ? { uri: mapUrl } : undefined}
         style={styles.map}
@@ -76,28 +57,30 @@ export function RunCard({ record, onPress }: Props) {
         <View style={styles.topRow}>
           <View style={styles.nameRow}>
             <Text style={styles.name} numberOfLines={1}>{record.name}</Text>
-            {record.newStreets?.length > 0 && (
+            {painted > 0 && (
               <View style={styles.streetsBadge}>
-                <Text style={styles.streetsBadgeText}>+{record.newStreets.length} new</Text>
+                <Text style={styles.streetsBadgeText}>{painted} street{painted !== 1 ? 's' : ''}</Text>
               </View>
             )}
           </View>
-          <Text style={styles.date}>{formatDate(record.date)}</Text>
+          <Text style={styles.date} numberOfLines={1}>
+            {formatDate(record.date)}{areaName ? ` · ${areaName}` : ''}
+          </Text>
         </View>
         <View style={styles.statsRow}>
           <View style={styles.stat}>
-            <Text style={styles.statValue}>{record.distanceKm.toFixed(2)}</Text>
-            <Text style={styles.statLabel}>km</Text>
+            <Text style={styles.statValue}>{formatDistance(record.distanceKm, units)}</Text>
+            <Text style={styles.statLabel}>{distanceUnit(units)}</Text>
           </View>
           <View style={styles.statDivider} />
           <View style={styles.stat}>
-            <Text style={styles.statValue}>{formatTime(record.elapsedSeconds)}</Text>
+            <Text style={styles.statValue}>{formatDuration(record.elapsedSeconds)}</Text>
             <Text style={styles.statLabel}>time</Text>
           </View>
           <View style={styles.statDivider} />
           <View style={styles.stat}>
-            <Text style={styles.statValue}>{formatPace(record.distanceKm, record.elapsedSeconds)}</Text>
-            <Text style={styles.statLabel}>min/km</Text>
+            <Text style={styles.statValue}>{formatPace(record.distanceKm, record.elapsedSeconds, units)}</Text>
+            <Text style={styles.statLabel}>{paceUnit(units)}</Text>
           </View>
         </View>
       </View>
@@ -132,6 +115,7 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   name: {
+    flexShrink: 1,
     fontSize: 17,
     fontWeight: '700',
     color: '#fff',
@@ -141,7 +125,7 @@ const styles = StyleSheet.create({
   },
   date: {
     fontSize: 12,
-    color: 'rgba(255,255,255,0.75)',
+    color: 'rgba(255,255,255,0.85)',
     fontWeight: '500',
   },
   statsRow: {
@@ -168,17 +152,18 @@ const styles = StyleSheet.create({
   },
   statLabel: {
     fontSize: 10,
-    color: 'rgba(255,255,255,0.7)',
+    color: 'rgba(255,255,255,0.8)',
     letterSpacing: 0.5,
     fontWeight: '500',
   },
+  // Dark band behind the text only, so the upper part of the route map stays clear.
   gradientFill: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
-    height: '75%',
-    backgroundColor: 'rgba(0,0,0,0.55)',
+    height: 118,
+    backgroundColor: 'rgba(0,0,0,0.62)',
   },
   nameRow: {
     flexDirection: 'row',
@@ -186,7 +171,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   streetsBadge: {
-    backgroundColor: 'rgba(76,175,80,0.85)',
+    backgroundColor: 'rgba(76,175,80,0.9)',
     borderRadius: 8,
     paddingHorizontal: 7,
     paddingVertical: 2,

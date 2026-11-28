@@ -69,6 +69,9 @@ function toLineGeoJSON(coords: Coordinate[]): GeoJSON.Feature<GeoJSON.LineString
 
 export type FollowMode = 'free' | 'follow' | 'north';
 
+// Roughly the height of the stats panel that covers the bottom of the map during a run.
+const RUN_PANEL_INSET = 240;
+
 interface Props {
   location: Coordinate;
   isRunning?: boolean;
@@ -80,7 +83,6 @@ interface Props {
   areas?: Area[];
   activeAreaId?: string | null;
   liveColoredIds?: Set<string>;
-  legendBottom?: number;
   hideLocation?: boolean;
   hideMapLabels?: boolean;
   showAreaNameBadges?: boolean;
@@ -97,7 +99,6 @@ export function MapDisplay({
   areas = [],
   activeAreaId = null,
   liveColoredIds,
-  legendBottom = 16,
   hideLocation = false,
   hideMapLabels = false,
   showAreaNameBadges = false,
@@ -112,6 +113,9 @@ export function MapDisplay({
   const [arrowPos, setArrowPos] = useState<{ x: number; y: number } | null>(null);
   const [flagPositions, setFlagPositions] = useState<{ id: string; x: number; y: number; conquered: boolean }[]>([]);
   const hasSetInitialZoomRef = useRef(false);
+  // The camera can only be moved once the map has loaded. A run restored right after the app
+  // starts would otherwise "use up" its one zoom-in before the map exists.
+  const [mapReady, setMapReady] = useState(false);
 
   // ── no-label style: fetched once, cached as local file ───────────────────
   const [noLabelStyleURL, setNoLabelStyleURL] = useState<string | null>(null);
@@ -167,6 +171,7 @@ export function MapDisplay({
       return;
     }
     if (followMode === 'free') return;
+    if (!mapReady || !cameraRef.current) return;
     const applyZoom = !hasSetInitialZoomRef.current;
     hasSetInitialZoomRef.current = true;
     cameraRef.current?.setCamera({
@@ -174,10 +179,11 @@ export function MapDisplay({
       ...(applyZoom ? { zoomLevel: 18 } : {}),
       heading: followMode === 'north' ? 0 : bearing,
       pitch: followMode === 'north' ? 0 : 45,
+      padding: { paddingTop: 0, paddingLeft: 0, paddingRight: 0, paddingBottom: RUN_PANEL_INSET },
       animationDuration: 400,
       animationMode: 'easeTo',
     });
-  }, [location, bearing, followMode, isRunning]);
+  }, [location, bearing, followMode, isRunning, mapReady]);
 
   useEffect(() => {
     Magnetometer.setUpdateInterval(100);
@@ -287,8 +293,10 @@ export function MapDisplay({
         ref={mapRef}
         style={styles.map}
         styleURL={hideMapLabels && noLabelStyleURL ? noLabelStyleURL : MapboxGL.StyleURL.Street}
-        scaleBarPosition={{ top: insets.top + 8, left: 8 }}
-        onDidFinishLoadingMap={() => recalcArrowPos()}
+        scaleBarEnabled={false}
+        logoPosition={{ top: insets.top + 8, left: 8 }}
+        attributionPosition={{ top: insets.top + 8, left: 96 }}
+        onDidFinishLoadingMap={() => { setMapReady(true); recalcArrowPos(); }}
         onRegionDidChange={(feature) => {
           setMapHeading(feature.properties?.heading ?? 0);
           recalcArrowPos();
@@ -408,7 +416,7 @@ export function MapDisplay({
 
       {/* ── area segment legend (shown whenever active area is visible) ── */}
       {areaSegmentGeoJSON && (
-        <View style={[styles.routeLegend, { bottom: legendBottom }]}>
+        <View style={[styles.routeLegend, { top: insets.top + 40 }]} testID="map-legend">
           <View style={styles.routeLegendItem}>
             <View style={[styles.routeLegendDot, { backgroundColor: '#2C2C2C' }]} />
             <Text style={styles.routeLegendText}>Remaining</Text>
@@ -427,9 +435,13 @@ export function MapDisplay({
       )}
 
       {/* ── follow button ── */}
-      {isRunning && (
+      {/* While running: switches between follow / north-up. Otherwise it only appears once the
+          user has dragged the map away, as the way back to their own position. */}
+      {(isRunning || followMode === 'free') && (
         <TouchableOpacity
-          style={[styles.followButton, followMode !== 'free' ? styles.followButtonActive : styles.followButtonInactive]}
+          style={[styles.followButton, { top: insets.top + 76 }, followMode !== 'free' ? styles.followButtonActive : styles.followButtonInactive]}
+          accessibilityLabel={followMode === 'free' ? 'Back to my location' : 'Change map direction'}
+          testID="follow-button"
           onPress={() => {
             const next: FollowMode = followMode === 'free' ? 'follow' : followMode === 'follow' ? 'north' : 'follow';
             onFollowModeChange?.(next);
@@ -481,9 +493,9 @@ const styles = StyleSheet.create({
 
   followButton: {
     position: 'absolute',
-    bottom: 110,
-    right: 8,
+    right: 12,
     borderRadius: 40,
+    backgroundColor: '#fff',
   },
   followButtonActive: { borderWidth: 2.5, borderColor: '#4285F4' },
   followButtonInactive: { borderWidth: 2.5, borderColor: '#aaa' },
@@ -521,8 +533,7 @@ const styles = StyleSheet.create({
   areaBadgeText: { fontSize: 12, fontWeight: '700', color: '#fff' },
   routeLegend: {
     position: 'absolute',
-    bottom: 16,
-    right: 16,
+    left: 8,
     backgroundColor: 'rgba(255,255,255,0.92)',
     borderRadius: 10,
     paddingVertical: 8,

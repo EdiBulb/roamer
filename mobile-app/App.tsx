@@ -7,7 +7,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SplashScreen } from './src/components/SplashScreen';
 import { OnboardingScreen } from './src/screens/OnboardingScreen';
 import { useState, useEffect } from 'react';
-import { PermissionsAndroid, Platform } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { AppNavigator } from './src/navigation/AppNavigator';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -25,11 +25,6 @@ export default function App() {
 
   useEffect(() => {
     async function init() {
-      // Android 13+ requires POST_NOTIFICATIONS runtime permission for foreground service
-      // notifications. Request it early so the user sees the prompt before starting a run.
-      if (Platform.OS === 'android' && Platform.Version >= 33) {
-        await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
-      }
       const onboarding = await AsyncStorage.getItem(ONBOARDING_KEY);
       if (!onboarding) setShowOnboarding(true);
       setReady(true);
@@ -43,13 +38,21 @@ export default function App() {
   }
 
   if (showSplash) {
-    return <SplashScreen onFinish={() => setShowSplash(false)} />;
+    return (
+      <>
+        <StatusBar style="light" />
+        <SplashScreen onFinish={() => setShowSplash(false)} />
+      </>
+    );
   }
 
   if (!ready) return null;
 
   return (
     <SafeAreaProvider>
+      {/* Onboarding is dark, the app itself is light — the status bar icons have to follow,
+          or the clock and battery end up white on a white screen. */}
+      <StatusBar style={showOnboarding ? 'light' : 'dark'} />
       {showOnboarding ? (
         <OnboardingScreen onFinish={handleOnboardingFinish} />
       ) : (

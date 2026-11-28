@@ -1,42 +1,23 @@
 import { useState } from 'react';
 import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SlideToResume } from './SlideToResume';
-
-import { Units } from '../hooks/useSettings';
+import { Units, distanceUnit, formatDistance, formatDuration, formatPace, paceUnit } from '../utils/format';
 
 interface Props {
   coveredKm: number;
   elapsedSeconds: number;
-  totalKm: number;
   isPaused: boolean;
   units: Units;
+  // Name of the area being run in, or null for a run without an area.
+  areaName?: string | null;
+  // Streets painted so far in this run. Ignored when there is no area.
+  paintedCount?: number;
   onPause: () => void;
   onResume: () => void;
   onFinish: () => void;
 }
 
-function formatTime(seconds: number): string {
-  const m = Math.floor(seconds / 60).toString().padStart(2, '0');
-  const s = (seconds % 60).toString().padStart(2, '0');
-  return `${m}:${s}`;
-}
-
-function formatDist(km: number, units: Units): string {
-  return units === 'miles' ? (km * 0.621371).toFixed(2) : km.toFixed(2);
-}
-
-function formatPace(distKm: number, seconds: number, units: Units): string {
-  if (distKm < 0.01) return '--:--';
-  const dist = units === 'miles' ? distKm * 0.621371 : distKm;
-  const paceSeconds = seconds / dist;
-  const m = Math.floor(paceSeconds / 60).toString().padStart(2, '0');
-  const s = Math.floor(paceSeconds % 60).toString().padStart(2, '0');
-  return `${m}:${s}`;
-}
-
-export function RunningScreen({ coveredKm, elapsedSeconds, totalKm, isPaused, units, onPause, onResume, onFinish }: Props) {
-  const remainingKm = Math.max(0, totalKm - coveredKm);
-  const unitLabel = units === 'miles' ? 'mi' : 'km';
+export function RunningScreen({ coveredKm, elapsedSeconds, isPaused, units, areaName, paintedCount = 0, onPause, onResume, onFinish }: Props) {
   const [showFinishModal, setShowFinishModal] = useState(false);
 
   return (
@@ -44,7 +25,14 @@ export function RunningScreen({ coveredKm, elapsedSeconds, totalKm, isPaused, un
       {/* Always visible when collapsed */}
       <View style={styles.sheetHeader}>
         <View style={styles.dragHandle} />
-        <Text style={styles.appName}>Roamer</Text>
+        <Text style={styles.areaName} numberOfLines={1}>{areaName ?? 'Free run'}</Text>
+        {areaName ? (
+          <Text style={styles.painted} testID="painted-count">
+            {paintedCount} street{paintedCount !== 1 ? 's' : ''} painted this run
+          </Text>
+        ) : (
+          <Text style={styles.paintedMuted}>No area selected — streets are not painted</Text>
+        )}
       </View>
 
       {isPaused && (
@@ -53,60 +41,37 @@ export function RunningScreen({ coveredKm, elapsedSeconds, totalKm, isPaused, un
         </View>
       )}
 
-      {totalKm === 0 ? (
-        <View style={styles.statsRow}>
-          <View style={styles.statThird}>
-            <Text style={styles.statValue}>{formatDist(coveredKm, units)}</Text>
-            <Text style={styles.statLabel}>{unitLabel} covered</Text>
-          </View>
-          <View style={styles.statDividerV} />
-          <View style={styles.statThird}>
-            <Text style={styles.statValue}>{formatTime(elapsedSeconds)}</Text>
-            <Text style={styles.statLabel}>time</Text>
-          </View>
-          <View style={styles.statDividerV} />
-          <View style={styles.statThird}>
-            <Text style={styles.statValue}>{formatPace(coveredKm, elapsedSeconds, units)}</Text>
-            <Text style={styles.statLabel}>min/{unitLabel}</Text>
-          </View>
+      <View style={styles.statsRow}>
+        <View style={styles.statThird}>
+          <Text style={styles.statValue} testID="stat-distance">{formatDistance(coveredKm, units)}</Text>
+          <Text style={styles.statLabel}>{distanceUnit(units)} covered</Text>
         </View>
-      ) : (
-        <View style={styles.statsGrid}>
-          <View style={styles.statsRow}>
-            <View style={styles.stat}>
-              <Text style={styles.statValue}>{formatDist(coveredKm, units)}</Text>
-              <Text style={styles.statLabel}>{unitLabel} covered</Text>
-            </View>
-            <View style={styles.statVerticalDivider} />
-            <View style={styles.stat}>
-              <Text style={styles.statValue}>{formatTime(elapsedSeconds)}</Text>
-              <Text style={styles.statLabel}>time</Text>
-            </View>
-          </View>
-          <View style={styles.statHorizontalDivider} />
-          <View style={styles.statsRow}>
-            <View style={styles.stat}>
-              <Text style={styles.statValue}>{formatPace(coveredKm, elapsedSeconds, units)}</Text>
-              <Text style={styles.statLabel}>min/{unitLabel}</Text>
-            </View>
-            <View style={styles.statVerticalDivider} />
-            <View style={styles.stat}>
-              <Text style={styles.statValue}>{formatDist(remainingKm, units)}</Text>
-              <Text style={styles.statLabel}>{unitLabel} left</Text>
-            </View>
-          </View>
+        <View style={styles.statDividerV} />
+        <View style={styles.statThird}>
+          <Text style={styles.statValue} testID="stat-time">{formatDuration(elapsedSeconds)}</Text>
+          <Text style={styles.statLabel}>time</Text>
         </View>
-      )}
+        <View style={styles.statDividerV} />
+        <View style={styles.statThird}>
+          <Text style={styles.statValue} testID="stat-pace">{formatPace(coveredKm, elapsedSeconds, units)}</Text>
+          <Text style={styles.statLabel}>{paceUnit(units)}</Text>
+        </View>
+      </View>
 
       {isPaused ? (
         <View style={styles.pausedActions}>
           <SlideToResume onResume={onResume} />
-          <TouchableOpacity onPress={() => setShowFinishModal(true)} activeOpacity={0.6}>
-            <Text style={styles.finishLink}>Finish Run</Text>
+          <TouchableOpacity
+            style={styles.finishButton}
+            onPress={() => setShowFinishModal(true)}
+            activeOpacity={0.8}
+            testID="finish-run-button"
+          >
+            <Text style={styles.finishButtonText}>■  Finish Run</Text>
           </TouchableOpacity>
         </View>
       ) : (
-        <TouchableOpacity style={styles.pauseButton} onPress={onPause} activeOpacity={0.8}>
+        <TouchableOpacity style={styles.pauseButton} onPress={onPause} activeOpacity={0.8} testID="pause-button">
           <Text style={styles.pauseButtonText}>⏸  Pause</Text>
         </TouchableOpacity>
       )}
@@ -119,18 +84,20 @@ export function RunningScreen({ coveredKm, elapsedSeconds, totalKm, isPaused, un
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>End your run?</Text>
-            <Text style={styles.modalSubtitle}>Your progress will be saved.</Text>
+            <Text style={styles.modalSubtitle}>You can review it before saving.</Text>
             <TouchableOpacity
               style={styles.modalKeepButton}
               onPress={() => setShowFinishModal(false)}
               activeOpacity={0.8}
+              testID="keep-running-button"
             >
-              <Text style={styles.modalKeepText}>Keep Running</Text>
+              <Text style={styles.modalKeepText}>Not yet</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={styles.modalEndButton}
               onPress={() => { setShowFinishModal(false); onFinish(); }}
               activeOpacity={0.8}
+              testID="confirm-end-run-button"
             >
               <Text style={styles.modalEndText}>End Run</Text>
             </TouchableOpacity>
@@ -147,7 +114,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     paddingTop: 12,
-    paddingBottom: 80,
+    paddingBottom: 32,
     paddingHorizontal: 24,
     gap: 16,
     shadowColor: '#000',
@@ -160,7 +127,7 @@ const styles = StyleSheet.create({
   sheetHeader: {
     alignItems: 'center',
     width: '100%',
-    gap: 6,
+    gap: 4,
     paddingBottom: 4,
   },
   dragHandle: {
@@ -168,13 +135,16 @@ const styles = StyleSheet.create({
     height: 4,
     borderRadius: 2,
     backgroundColor: '#D0D0D0',
+    marginBottom: 4,
   },
-  appName: {
-    fontSize: 15,
+  areaName: {
+    fontSize: 16,
     fontWeight: '700',
     color: '#1A1A1A',
-    letterSpacing: 0.5,
+    letterSpacing: 0.3,
   },
+  painted: { fontSize: 13, fontWeight: '600', color: '#2E7D32' },
+  paintedMuted: { fontSize: 12, color: '#757575' },
   pausedBanner: {
     backgroundColor: '#F5F5F5',
     borderRadius: 12,
@@ -184,29 +154,14 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   pausedText: {
-    color: '#888',
+    color: '#666',
     fontSize: 15,
     fontWeight: '600',
-  },
-  statsGrid: {
-    width: '100%',
   },
   statsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     width: '100%',
-  },
-  stat: {
-    width: '50%',
-    alignItems: 'center',
-    paddingVertical: 12,
-    gap: 4,
-  },
-  statVerticalDivider: {
-    width: 1,
-    height: 40,
-    backgroundColor: '#E0E0E0',
-    alignSelf: 'center',
   },
   statThird: {
     width: '33.33%',
@@ -220,11 +175,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#E0E0E0',
     alignSelf: 'center',
   },
-  statHorizontalDivider: {
-    width: '100%',
-    height: 1,
-    backgroundColor: '#E0E0E0',
-  },
   statValue: {
     fontSize: 28,
     fontWeight: '700',
@@ -232,7 +182,7 @@ const styles = StyleSheet.create({
   },
   statLabel: {
     fontSize: 12,
-    color: '#888',
+    color: '#757575',
     letterSpacing: 0.5,
   },
   pauseButton: {
@@ -249,12 +199,21 @@ const styles = StyleSheet.create({
   },
   pausedActions: {
     alignItems: 'center',
-    gap: 16,
+    gap: 12,
+    width: '100%',
   },
-  finishLink: {
-    fontSize: 14,
+  finishButton: {
+    width: '100%',
+    paddingVertical: 14,
+    borderRadius: 28,
+    alignItems: 'center',
+    borderWidth: 1.5,
+    borderColor: '#E53935',
+  },
+  finishButtonText: {
+    fontSize: 16,
+    fontWeight: '700',
     color: '#E53935',
-    textDecorationLine: 'underline',
   },
   modalBackdrop: {
     flex: 1,
@@ -279,7 +238,7 @@ const styles = StyleSheet.create({
   },
   modalSubtitle: {
     fontSize: 14,
-    color: '#888',
+    color: '#757575',
     marginBottom: 8,
   },
   modalKeepButton: {

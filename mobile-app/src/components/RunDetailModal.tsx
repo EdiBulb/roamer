@@ -4,28 +4,16 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { MAPBOX_TOKEN, COLOR_OVERLAP } from '../constants';
 import { Coordinate, RunRecord } from '../types';
 import { updateRunMemo } from '../services/storage';
+import { Units, distanceUnit, formatDistance, formatDuration, formatPace, paceUnit } from '../utils/format';
 
 interface Props {
   record: RunRecord | null;
+  units: Units;
   areaName?: string;
   onClose: () => void;
   onMemoSaved: (id: string, memo: string) => void;
   onRename: (id: string, name: string) => void;
   onDelete: (id: string) => void;
-}
-
-function formatTime(seconds: number): string {
-  const m = Math.floor(seconds / 60).toString().padStart(2, '0');
-  const s = (seconds % 60).toString().padStart(2, '0');
-  return `${m}:${s}`;
-}
-
-function formatPace(distKm: number, seconds: number): string {
-  if (distKm < 0.01) return '--:--';
-  const paceSeconds = seconds / distKm;
-  const m = Math.floor(paceSeconds / 60).toString().padStart(2, '0');
-  const s = Math.floor(paceSeconds % 60).toString().padStart(2, '0');
-  return `${m}:${s}`;
 }
 
 function formatDate(iso: string): string {
@@ -48,13 +36,13 @@ function sampleCoords(coords: Coordinate[], maxPoints: number): Coordinate[] {
 }
 
 function buildMapUrl(record: RunRecord): string | null {
-  if (!record.routeCoordinates?.length) return null;
+  if (!record.routeCoordinates || record.routeCoordinates.length < 2) return null;
   const sampled = sampleCoords(record.routeCoordinates, 100);
   const geoJSON = `{"type":"Feature","properties":{"stroke":"#4CAF50","stroke-width":4},"geometry":{"type":"LineString","coordinates":[${coordsToStr(sampled)}]}}`;
   return `https://api.mapbox.com/styles/v1/mapbox/streets-v12/static/geojson(${encodeURIComponent(geoJSON)})/auto/700x420@2x?padding=60&access_token=${MAPBOX_TOKEN}`;
 }
 
-export function RunDetailModal({ record, areaName, onClose, onMemoSaved, onRename, onDelete }: Props) {
+export function RunDetailModal({ record, units, areaName, onClose, onMemoSaved, onRename, onDelete }: Props) {
   const [editName, setEditName] = useState(record?.name ?? '');
   const [memo, setMemo] = useState(record?.memo ?? '');
   const [notesEditing, setNotesEditing] = useState(false);
@@ -82,13 +70,23 @@ export function RunDetailModal({ record, areaName, onClose, onMemoSaved, onRenam
     setShowDeleteModal(true);
   }
 
+  // Closing with a changed note saves it — a note typed and then closed with ✕ or the
+  // back button used to be dropped without warning.
+  async function handleClose() {
+    if (memo !== (record!.memo ?? '')) {
+      await updateRunMemo(record!.id, memo);
+      onMemoSaved(record!.id, memo);
+    }
+    onClose();
+  }
+
   return (
-    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={handleClose}>
       <SafeAreaView style={styles.container}>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.keyboardView}>
         {/* Header */}
         <View style={styles.header}>
-          <TouchableOpacity style={styles.closeBtn} onPress={onClose} activeOpacity={0.7}>
+          <TouchableOpacity style={styles.closeBtn} onPress={handleClose} activeOpacity={0.7} testID="run-detail-close">
             <Text style={styles.closeBtnText}>✕</Text>
           </TouchableOpacity>
           <View style={styles.headerCenter}>
@@ -136,25 +134,25 @@ export function RunDetailModal({ record, areaName, onClose, onMemoSaved, onRenam
           {/* Stats */}
           <View style={styles.statsCard}>
             <View style={styles.statItem}>
-              <Text style={styles.statValue}>{record.distanceKm.toFixed(2)}</Text>
-              <Text style={styles.statLabel}>km</Text>
+              <Text style={styles.statValue}>{formatDistance(record.distanceKm, units)}</Text>
+              <Text style={styles.statLabel}>{distanceUnit(units)}</Text>
             </View>
             <View style={styles.statDivider} />
             <View style={styles.statItem}>
-              <Text style={styles.statValue}>{formatTime(record.elapsedSeconds)}</Text>
+              <Text style={styles.statValue}>{formatDuration(record.elapsedSeconds)}</Text>
               <Text style={styles.statLabel}>time</Text>
             </View>
             <View style={styles.statDivider} />
             <View style={styles.statItem}>
-              <Text style={styles.statValue}>{formatPace(record.distanceKm, record.elapsedSeconds)}</Text>
-              <Text style={styles.statLabel}>min/km</Text>
+              <Text style={styles.statValue}>{formatPace(record.distanceKm, record.elapsedSeconds, units)}</Text>
+              <Text style={styles.statLabel}>{paceUnit(units)}</Text>
             </View>
           </View>
 
           {/* New streets badge */}
-          {record.newStreets?.length > 0 && (
+          {(record.coloredSegmentIds?.length ?? 0) > 0 && (
             <View style={styles.streetsBadge}>
-              <Text style={styles.streetsBadgeText}>🗺️ {record.newStreets.length} new street{record.newStreets.length !== 1 ? 's' : ''} discovered</Text>
+              <Text style={styles.streetsBadgeText}>🗺️ {record.coloredSegmentIds!.length} street{record.coloredSegmentIds!.length !== 1 ? 's' : ''} painted on this run</Text>
             </View>
           )}
 
@@ -173,14 +171,14 @@ export function RunDetailModal({ record, areaName, onClose, onMemoSaved, onRenam
               onFocus={() => setNotesEditing(true)}
               onBlur={() => setNotesEditing(false)}
             />
-            <TouchableOpacity style={styles.memoSaveBtn} onPress={handleSaveMemo} activeOpacity={0.8}>
+            <TouchableOpacity style={styles.memoSaveBtn} onPress={handleSaveMemo} activeOpacity={0.8} testID="save-note-button">
               <Text style={styles.memoSaveBtnText}>Save Note</Text>
             </TouchableOpacity>
           </View>
 
           {/* Delete */}
           {!notesEditing && (
-            <TouchableOpacity style={styles.deleteBtn} onPress={handleDelete} activeOpacity={0.8}>
+            <TouchableOpacity style={styles.deleteBtn} onPress={handleDelete} activeOpacity={0.8} testID="delete-run-button">
               <Text style={styles.deleteBtnText}>Delete Run</Text>
             </TouchableOpacity>
           )}
@@ -193,9 +191,10 @@ export function RunDetailModal({ record, areaName, onClose, onMemoSaved, onRenam
               <Text style={styles.deleteCardIcon}>🗑️</Text>
               <Text style={styles.deleteCardTitle}>Delete this run?</Text>
               <Text style={styles.deleteCardName}>{record.name}</Text>
-              <Text style={styles.deleteCardSub}>This can't be undone.</Text>
+              <Text style={styles.deleteCardSub}>{areaName ? `Streets painted only by this run will be un-painted in ${areaName}. ` : ''}This can't be undone.</Text>
               <TouchableOpacity
                 style={styles.deleteCardConfirm}
+                testID="confirm-delete-run-button"
                 onPress={() => { setShowDeleteModal(false); onDelete(record.id); onClose(); }}
                 activeOpacity={0.8}
               >
@@ -251,7 +250,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   nameSaveBtnText: { color: '#fff', fontSize: 12, fontWeight: '700' },
-  runDate: { fontSize: 12, color: '#BDBDBD' },
+  runDate: { fontSize: 12, color: '#757575' },
   runArea: { fontSize: 12, color: '#888', marginTop: 2 },
   scroll: { flex: 1 },
   scrollContent: { paddingBottom: 40 },
@@ -280,7 +279,7 @@ const styles = StyleSheet.create({
   statItem: { flex: 1, alignItems: 'center', gap: 4 },
   statDivider: { width: 1, backgroundColor: '#F0F0F0', marginVertical: 4 },
   statValue: { fontSize: 22, fontWeight: '800', color: '#1A1A1A' },
-  statLabel: { fontSize: 11, color: '#BDBDBD', letterSpacing: 0.5, fontWeight: '500' },
+  statLabel: { fontSize: 11, color: '#757575', letterSpacing: 0.5, fontWeight: '500' },
   streetsBadge: {
     backgroundColor: '#E8F5E9',
     marginHorizontal: 16,
@@ -323,7 +322,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 10,
   },
-  deleteBtnText: { color: '#BDBDBD', fontSize: 13 },
+  deleteBtnText: { color: '#C62828', fontSize: 14, fontWeight: '600' },
   deleteBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.5)',
@@ -343,7 +342,7 @@ const styles = StyleSheet.create({
   deleteCardIcon: { fontSize: 32, marginBottom: 4 },
   deleteCardTitle: { fontSize: 20, fontWeight: '700', color: '#1A1A1A' },
   deleteCardName: { fontSize: 14, color: '#888', marginBottom: 2 },
-  deleteCardSub: { fontSize: 13, color: '#BDBDBD', marginBottom: 8 },
+  deleteCardSub: { fontSize: 13, color: '#757575', marginBottom: 8, textAlign: 'center' },
   deleteCardConfirm: {
     backgroundColor: '#E53935',
     paddingVertical: 14,

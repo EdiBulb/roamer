@@ -1,12 +1,15 @@
 import { useMemo, useRef, useState } from 'react';
-import { Alert, Image, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Image, Linking, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 import { captureRef } from 'react-native-view-shot';
 import * as MediaLibrary from 'expo-media-library';
 import * as Sharing from 'expo-sharing';
 
 import { MAPBOX_TOKEN, COLOR_NEW } from '../constants';
-import { Area, Badge, Coordinate } from '../types';
+import { Area, Badge } from '../types';
+import { buildShareMapUrl } from '../utils/staticMap';
+import { Units, distanceUnit, formatDistance } from '../utils/format';
 
 interface Props {
   visible: boolean;
@@ -14,6 +17,7 @@ interface Props {
   area: Area;
   todayColoredIds: string[];
   coveredKm: number;
+  units: Units;
   earnedBadge?: Badge | null;
 }
 
@@ -21,51 +25,7 @@ const CARD_W = 300;
 const CARD_H = Math.round(CARD_W * 16 / 9); // 533
 const MAP_H = Math.round(CARD_H * 0.55);    // 293
 
-function sampleCoords(coords: Coordinate[], max = 10): [number, number][] {
-  if (coords.length <= max) return coords.map(c => [c.longitude, c.latitude]);
-  const step = Math.floor(coords.length / max);
-  const pts = coords.filter((_, i) => i % step === 0);
-  if (pts[pts.length - 1] !== coords[coords.length - 1]) pts.push(coords[coords.length - 1]);
-  return pts.slice(0, max).map(c => [c.longitude, c.latitude]);
-}
-
-function buildMapUrl(area: Area, todayIdSet: Set<string>, token: string): string {
-  const existingIds = new Set(area.coloredSegmentIds);
-  const existingSegs = area.segments
-    .filter(s => existingIds.has(s.id) && !todayIdSet.has(s.id) && s.coordinates.length >= 2)
-    .slice(0, 60);
-  const todaySegs = area.segments
-    .filter(s => todayIdSet.has(s.id) && s.coordinates.length >= 2)
-    .slice(0, 40);
-
-  const features = [
-    ...existingSegs.map(s => ({
-      type: 'Feature' as const,
-      properties: { stroke: '#4CAF50', 'stroke-width': 3 },
-      geometry: { type: 'LineString' as const, coordinates: sampleCoords(s.coordinates) },
-    })),
-    ...todaySegs.map(s => ({
-      type: 'Feature' as const,
-      properties: { stroke: COLOR_NEW, 'stroke-width': 4 },
-      geometry: { type: 'LineString' as const, coordinates: sampleCoords(s.coordinates) },
-    })),
-  ];
-
-  if (features.length === 0) return '';
-
-  let geoJSON = JSON.stringify({ type: 'FeatureCollection', features });
-  let encoded = encodeURIComponent(geoJSON);
-
-  if (encoded.length > 6500) {
-    const half = features.slice(0, Math.ceil(features.length / 2));
-    geoJSON = JSON.stringify({ type: 'FeatureCollection', features: half });
-    encoded = encodeURIComponent(geoJSON);
-  }
-
-  return `https://api.mapbox.com/styles/v1/mapbox/dark-v11/static/geojson(${encoded})/auto/600x330@2x?padding=40&access_token=${token}`;
-}
-
-export function ShareCardModal({ visible, onClose, area, todayColoredIds, coveredKm, earnedBadge }: Props) {
+export function ShareCardModal({ visible, onClose, area, todayColoredIds, coveredKm, units, earnedBadge }: Props) {
   const cardRef = useRef<View>(null);
   const [busy, setBusy] = useState(false);
   const insets = useSafeAreaInsets();
@@ -87,7 +47,10 @@ export function ShareCardModal({ visible, onClose, area, todayColoredIds, covere
   const existingPct = totalSegments > 0 ? Math.round(((totalExplored - newToday) / totalSegments) * 100) : 0;
   const todayPct = Math.max(pct - existingPct, 0);
 
-  const mapUrl = useMemo(() => buildMapUrl(area, todayIdSet, MAPBOX_TOKEN), [area, todayIdSet]);
+  const mapUrl = useMemo(
+    () => buildShareMapUrl(area.segments, existingSet, todayIdSet, { token: MAPBOX_TOKEN }),
+    [area, existingSet, todayIdSet],
+  );
   const dateStr = new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
 
   async function doCapture(): Promise<string | null> {
@@ -104,16 +67,22 @@ export function ShareCardModal({ visible, onClose, area, todayColoredIds, covere
     const uri = await doCapture();
     if (!uri) { setBusy(false); return; }
     try {
-      const { granted } = await MediaLibrary.requestPermissionsAsync();
+      // Write-only: the app only adds one image, it never reads the photo library. Asking for
+      // full access made Android show "access music and audio" and "photos and videos" prompts.
+      const { granted } = await MediaLibrary.requestPermissionsAsync(true);
       if (!granted) {
-        Alert.alert('Permission required', 'Please allow access to your photo library.');
+        Alert.alert('Permission needed', 'Allow Roamer to save images to your photos.', [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Open Settings', onPress: () => Linking.openSettings() },
+        ]);
         setBusy(false);
         return;
       }
       await MediaLibrary.saveToLibraryAsync(uri);
       Alert.alert('Saved! 🎉', 'Share card saved to your camera roll.');
     } catch (e) {
-      Alert.alert('Error', String(e));
+      console.error('[ShareCard] save failed:', e);
+      Alert.alert("Couldn't save the image", 'Please try again.');
     }
     setBusy(false);
   }
@@ -127,7 +96,8 @@ export function ShareCardModal({ visible, onClose, area, todayColoredIds, covere
         await Sharing.shareAsync(uri, { mimeType: 'image/png', dialogTitle: 'Share your Roamer run!' });
       }
     } catch (e) {
-      Alert.alert('Error', String(e));
+      console.error('[ShareCard] share failed:', e);
+      Alert.alert("Couldn't share the image", 'Please try again.');
     }
     setBusy(false);
   }
@@ -135,10 +105,11 @@ export function ShareCardModal({ visible, onClose, area, todayColoredIds, covere
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
       <View style={styles.screen}>
+        <StatusBar style="light" />
 
-        <View style={styles.topBar}>
+        <View style={[styles.topBar, { paddingTop: insets.top + 16 }]}>
           <Text style={styles.heading}>Share your run</Text>
-          <TouchableOpacity onPress={onClose} activeOpacity={0.7} style={styles.closeBtn}>
+          <TouchableOpacity onPress={onClose} activeOpacity={0.7} style={styles.closeBtn} testID="share-close-button">
             <Text style={styles.closeBtnText}>✕</Text>
           </TouchableOpacity>
         </View>
@@ -181,7 +152,7 @@ export function ShareCardModal({ visible, onClose, area, todayColoredIds, covere
                   <View style={{ width: `${existingPct}%`, height: 3, backgroundColor: '#4CAF50' }} />
                   {todayPct > 0 && <View style={{ width: `${todayPct}%`, height: 3, backgroundColor: COLOR_NEW }} />}
                 </View>
-                <Text style={styles.dateText}>{coveredKm.toFixed(1)} km today · {dateStr}</Text>
+                <Text style={styles.dateText}>{formatDistance(coveredKm, units, 1)} {distanceUnit(units)} today · {dateStr}</Text>
               </View>
 
               <View style={styles.footer}>
@@ -200,7 +171,7 @@ export function ShareCardModal({ visible, onClose, area, todayColoredIds, covere
 
         {/* Action buttons */}
         <View style={[styles.actions, { paddingBottom: insets.bottom + 16 }]}>
-          <TouchableOpacity style={styles.saveBtn} onPress={handleSave} disabled={busy} activeOpacity={0.8}>
+          <TouchableOpacity style={styles.saveBtn} onPress={handleSave} disabled={busy} activeOpacity={0.8} testID="share-save-button">
             <Text style={styles.saveBtnText}>💾  Save</Text>
           </TouchableOpacity>
           <TouchableOpacity style={styles.shareBtn} onPress={handleShare} disabled={busy} activeOpacity={0.8}>
@@ -217,7 +188,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#0a0a0b' },
   topBar: {
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    paddingHorizontal: 20, paddingTop: 56, paddingBottom: 16,
+    paddingHorizontal: 20, paddingBottom: 16,
   },
   heading: { fontSize: 16, fontWeight: '700', color: '#fff' },
   closeBtn: { width: 32, height: 32, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.12)', alignItems: 'center', justifyContent: 'center' },

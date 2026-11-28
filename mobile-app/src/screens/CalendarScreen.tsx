@@ -7,6 +7,9 @@ import { getTotalColoredSegmentCount } from '../services/areaStorage';
 import { BADGES } from '../services/badges';
 import { SettingsModal } from '../components/SettingsModal';
 import { useSettings } from '../hooks/useSettings';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { distanceUnit, formatDistance, formatTotalTime } from '../utils/format';
+import { currentStreak } from '../utils/stats';
 
 const STAMP_IMG = require('../../assets/icons/icon-stamp.png');
 
@@ -74,19 +77,14 @@ const stampStyles = StyleSheet.create({
   },
 });
 
-function formatTotalTime(seconds: number): string {
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  if (h === 0) return `${m}m`;
-  return `${h}h ${m}m`;
-}
-
 export function CalendarScreen() {
   const { history, refresh } = useRunHistory();
   const { settings, update: updateSettings } = useSettings();
   const [badgeModalVisible, setBadgeModalVisible] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [totalStreets, setTotalStreets] = useState(0);
+  const insets = useSafeAreaInsets();
+  const units = settings.units;
 
   useFocusEffect(useCallback(() => {
     refresh();
@@ -121,35 +119,16 @@ export function CalendarScreen() {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   })).size;
 
-  // Current streak: consecutive days with a run ending today or yesterday
-  const currentStreak = (() => {
-    function localDateStr(d: Date) {
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    }
-    const daySet = new Set(history.map((r) => localDateStr(new Date(r.date))));
-    const cursor = new Date();
-    cursor.setHours(0, 0, 0, 0);
-    // Allow streak if last run was today or yesterday
-    if (!daySet.has(localDateStr(cursor))) {
-      cursor.setDate(cursor.getDate() - 1);
-      if (!daySet.has(localDateStr(cursor))) return 0;
-    }
-    let streak = 0;
-    while (daySet.has(localDateStr(cursor))) {
-      streak++;
-      cursor.setDate(cursor.getDate() - 1);
-    }
-    return streak;
-  })();
+  const currentStreakDays = currentStreak(history.map((r) => new Date(r.date)));
 
   const monthName = now.toLocaleDateString('en-US', { month: 'long' });
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: insets.top + 24 }]}>
         <View style={styles.headerTop}>
           <Text style={styles.title}>Trail</Text>
-          <TouchableOpacity style={styles.gearBtn} onPress={() => setShowSettings(true)} activeOpacity={0.7}>
+          <TouchableOpacity style={styles.gearBtn} onPress={() => setShowSettings(true)} activeOpacity={0.7} testID="settings-button" accessibilityLabel="Settings">
             <Text style={styles.gearBtnText}>⚙️</Text>
           </TouchableOpacity>
         </View>
@@ -166,8 +145,8 @@ export function CalendarScreen() {
           </View>
           <View style={styles.statDivider} />
           <View style={styles.stat}>
-            <Text style={styles.statValue}>{monthKm.toFixed(1)}</Text>
-            <Text style={styles.statLabel}>km</Text>
+            <Text style={styles.statValue} testID="month-distance">{formatDistance(monthKm, units, 1)}</Text>
+            <Text style={styles.statLabel}>{distanceUnit(units)}</Text>
           </View>
           <View style={styles.statDivider} />
           <View style={styles.stat}>
@@ -178,10 +157,10 @@ export function CalendarScreen() {
       </View>
 
       {/* Current streak */}
-      {currentStreak > 0 && (
+      {currentStreakDays > 0 && (
         <View style={styles.streakBadge}>
           <Text style={styles.streakLabel}>CURRENT STREAK</Text>
-          <Text style={styles.streakText}>🔥 {currentStreak} day{currentStreak !== 1 ? 's' : ''}</Text>
+          <Text style={styles.streakText}>🔥 {currentStreakDays} day{currentStreakDays !== 1 ? 's' : ''}</Text>
         </View>
       )}
 
@@ -189,11 +168,13 @@ export function CalendarScreen() {
       <Calendar
         markedDates={markedDates}
         dayComponent={StampDay}
+        firstDay={1}
         theme={{
           arrowColor: '#4CAF50',
           textMonthFontWeight: '800',
           textMonthFontSize: 16,
           calendarBackground: '#fff',
+          textSectionTitleColor: '#757575',
         }}
         style={styles.calendar}
       />
@@ -208,8 +189,8 @@ export function CalendarScreen() {
           </View>
           <View style={styles.statDivider} />
           <View style={styles.stat}>
-            <Text style={styles.statValue}>{totalKm.toFixed(1)}</Text>
-            <Text style={styles.statLabel}>km</Text>
+            <Text style={styles.statValue}>{formatDistance(totalKm, units, 1)}</Text>
+            <Text style={styles.statLabel}>{distanceUnit(units)}</Text>
           </View>
           <View style={styles.statDivider} />
           <View style={styles.stat}>
@@ -223,7 +204,7 @@ export function CalendarScreen() {
           </View>
         </View>
 
-        <TouchableOpacity style={styles.badgeButton} onPress={() => setBadgeModalVisible(true)} activeOpacity={0.8}>
+        <TouchableOpacity style={styles.badgeButton} onPress={() => setBadgeModalVisible(true)} activeOpacity={0.8} testID="badges-button">
           <Text style={styles.badgeButtonText}>🏅 View My Badges</Text>
         </TouchableOpacity>
       </View>
@@ -240,7 +221,7 @@ export function CalendarScreen() {
         <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setBadgeModalVisible(false)}>
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>My Badges</Text>
-            <Text style={styles.modalStreets}>{totalStreets} segments explored</Text>
+            <Text style={styles.modalStreets}>{totalStreets} street{totalStreets !== 1 ? 's' : ''} explored</Text>
             {BADGES.map((badge) => {
               const earned = totalStreets >= badge.requiredStreets;
               return (
@@ -269,7 +250,6 @@ const styles = StyleSheet.create({
   content: { paddingBottom: 40 },
   header: {
     backgroundColor: '#fff',
-    paddingTop: 60,
     paddingBottom: 20,
     paddingHorizontal: 24,
     borderBottomWidth: 1,
@@ -283,7 +263,7 @@ const styles = StyleSheet.create({
   gearBtn: { padding: 4 },
   gearBtnText: { fontSize: 22 },
   title: { fontSize: 28, fontWeight: '800', color: '#1A1A1A' },
-  subtitle: { fontSize: 14, color: '#BDBDBD', marginTop: 4 },
+  subtitle: { fontSize: 14, color: '#757575', marginTop: 4 },
   section: {
     backgroundColor: '#fff',
     margin: 16,
@@ -299,7 +279,7 @@ const styles = StyleSheet.create({
   sectionTitle: {
     fontSize: 13,
     fontWeight: '700',
-    color: '#BDBDBD',
+    color: '#757575',
     letterSpacing: 1,
     marginBottom: 16,
     textTransform: 'uppercase',

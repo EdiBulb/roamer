@@ -1,42 +1,73 @@
 import { useCallback, useEffect, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Units } from '../utils/format';
+
+export type { Units } from '../utils/format';
 
 const STORAGE_KEY = 'app_settings';
 
-export type VoiceFrequency = 'minimal' | 'normal' | 'chatty';
-export type AnnounceDistance = 30 | 50 | 100;
-export type Units = 'km' | 'miles';
-
 export interface AppSettings {
+  // Spoken alerts when the runner leaves or re-enters their area.
   voiceEnabled: boolean;
-  voiceFrequency: VoiceFrequency;
-  announceDistanceM: AnnounceDistance;
   units: Units;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
   voiceEnabled: true,
-  voiceFrequency: 'normal',
-  announceDistanceM: 50,
   units: 'km',
 };
 
+// One copy of the settings shared by every screen. Each screen used to load its own copy,
+// so a change made in Settings did not reach the other tabs until the app was restarted.
+let current: AppSettings = DEFAULT_SETTINGS;
+let loaded: Promise<void> | null = null;
+const listeners = new Set<(s: AppSettings) => void>();
+
+function publish(next: AppSettings) {
+  current = next;
+  listeners.forEach((listener) => listener(next));
+}
+
+function load(): Promise<void> {
+  if (!loaded) {
+    loaded = AsyncStorage.getItem(STORAGE_KEY)
+      .then((raw) => {
+        if (!raw) return;
+        const stored = JSON.parse(raw) as Partial<AppSettings>;
+        // Stored settings may carry fields from older versions; only the known ones are kept.
+        publish({
+          voiceEnabled: typeof stored.voiceEnabled === 'boolean' ? stored.voiceEnabled : DEFAULT_SETTINGS.voiceEnabled,
+          units: stored.units === 'miles' ? 'miles' : 'km',
+        });
+      })
+      .catch(() => {});
+  }
+  return loaded;
+}
+
+export function updateSettings(patch: Partial<AppSettings>): void {
+  const next = { ...current, ...patch };
+  publish(next);
+  AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+}
+
 export function useSettings() {
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<AppSettings>(current);
 
   useEffect(() => {
-    AsyncStorage.getItem(STORAGE_KEY).then((raw) => {
-      if (raw) setSettings({ ...DEFAULT_SETTINGS, ...JSON.parse(raw) });
-    });
+    listeners.add(setSettings);
+    load().then(() => setSettings(current));
+    return () => { listeners.delete(setSettings); };
   }, []);
 
-  const update = useCallback(async (patch: Partial<AppSettings>) => {
-    setSettings((prev) => {
-      const next = { ...prev, ...patch };
-      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      return next;
-    });
-  }, []);
+  const update = useCallback((patch: Partial<AppSettings>) => updateSettings(patch), []);
 
   return { settings, update };
+}
+
+// Test hook: forget the in-memory copy so the next load reads storage again.
+export function resetSettingsForTests(): void {
+  current = DEFAULT_SETTINGS;
+  loaded = null;
+  listeners.clear();
 }

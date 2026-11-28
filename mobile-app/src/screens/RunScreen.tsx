@@ -1,13 +1,14 @@
-import { Alert, AppState, Animated, Image, KeyboardAvoidingView, Linking, Modal, Platform, PanResponder, ActivityIndicator, Pressable, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, AppState, Animated, Image, Linking, Modal, PanResponder, PermissionsAndroid, Platform, ActivityIndicator, Pressable, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useRef, useState } from 'react';
-
-const COLLAPSED_VISIBLE = 90;
-const CARD_COLLAPSED_VISIBLE = 80;
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
+import AsyncStorageLib from '@react-native-async-storage/async-storage';
+import * as Location from 'expo-location';
+import * as Speech from 'expo-speech';
 
 import { useLocation } from '../hooks/useLocation';
-import { MapDisplay } from '../components/MapDisplay';
+import { MapDisplay, FollowMode } from '../components/MapDisplay';
 import { RunningScreen } from '../components/RunningScreen';
 import { RunSummaryScreen } from '../components/RunSummaryScreen';
 import { Area, Coordinate } from '../types';
@@ -15,17 +16,11 @@ import { useSettings } from '../hooks/useSettings';
 import { useRunHistory } from '../hooks/useRunHistory';
 import { CreateAreaModal } from '../components/CreateAreaModal';
 import { MyAreasSheet } from '../components/MyAreasSheet';
-import { FollowMode } from '../components/MapDisplay';
 import { loadAreas, mergeAreas } from '../services/areaStorage';
-import { isPointInPolygon } from '../services/overpassApi';
-import * as Speech from 'expo-speech';
-import { useFocusEffect } from '@react-navigation/native';
-import { useCallback } from 'react';
-import AsyncStorageLib from '@react-native-async-storage/async-storage';
-
-const BATTERY_OPT_KEY = '@roamer/battery_opt_shown';
-import * as Location from 'expo-location';
+import { isPointInPolygon } from '../utils/geo';
+import { areaPercent } from '../utils/stats';
 import {
+  BgState,
   startBackgroundTracking,
   pauseBackgroundTracking,
   resumeBackgroundTracking,
@@ -33,10 +28,17 @@ import {
   readBgState,
   clearBgState,
   processLocationUpdate,
+  getUnfinishedRun,
   savePendingRun,
   loadPendingRun,
   clearPendingRun,
 } from '../services/bgTracking';
+
+const COLLAPSED_VISIBLE = 90;
+const CARD_COLLAPSED_VISIBLE = 80;
+
+const BATTERY_OPT_KEY = '@roamer/battery_opt_shown';
+const BG_PERMISSION_ASKED_KEY = '@roamer/bg_permission_asked';
 
 function calcBearing(a: Coordinate, b: Coordinate): number {
   const lat1 = (a.latitude * Math.PI) / 180;
@@ -45,6 +47,19 @@ function calcBearing(a: Coordinate, b: Coordinate): number {
   const y = Math.sin(dLon) * Math.cos(lat2);
   const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
   return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+// An alert that waits for the answer: resolves with the label of the button pressed,
+// or '' if it was dismissed without choosing.
+function ask(title: string, message: string, buttons: string[]): Promise<string> {
+  return new Promise((resolve) => {
+    Alert.alert(
+      title,
+      message,
+      buttons.map((text) => ({ text, onPress: () => resolve(text) })),
+      { cancelable: true, onDismiss: () => resolve('') },
+    );
+  });
 }
 
 export function RunScreen() {
@@ -83,7 +98,7 @@ export function RunScreen() {
   const settingsRef = useRef(settings);
   useEffect(() => { settingsRef.current = settings; }, [settings]);
 
-  const { location, loading: locationLoading, error: locationError } = useLocation();
+  const { location, loading: locationLoading, error: locationError, permissionDenied, retry: retryLocation } = useLocation();
 
   // ── Privacy state ──
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
@@ -95,15 +110,21 @@ export function RunScreen() {
   const [isRunning, setIsRunning] = useState(false);
   const [isFinished, setIsFinished] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
-  const isPausedRef = useRef(false);
+  const [starting, setStarting] = useState(false);
   const [followMode, setFollowMode] = useState<FollowMode>('follow');
+  // Explains, on the summary screen, why a run is being shown that the user did not just finish.
+  const [summaryNotice, setSummaryNotice] = useState<string | null>(null);
 
   const [coveredKm, setCoveredKm] = useState(0);
   const [gpsTrace, setGpsTrace] = useState<Coordinate[]>([]);
-  const gpsTraceRef = useRef<Coordinate[]>([]);
   const [liveColoredIds, setLiveColoredIds] = useState<Set<string>>(new Set());
   const activeAreaRef = useRef<Area | null>(null);
   useEffect(() => { activeAreaRef.current = activeArea; }, [activeArea]);
+
+  // True only while the screen should mirror the tracker's state. It is switched off the moment
+  // a run starts finishing: a poll already in flight would otherwise read the cleared storage
+  // and overwrite the finished run's distance with 0.
+  const mirrorTrackerRef = useRef(false);
 
   // Fallback subscription when background task is unavailable (e.g. strict permission model).
   // watchPositionAsync drives processLocationUpdate directly into AsyncStorage so the poll loop
@@ -169,15 +190,9 @@ export function RunScreen() {
   })).current;
 
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const elapsedSecondsRef = useRef(0);
-  useEffect(() => { elapsedSecondsRef.current = elapsedSeconds; }, [elapsedSeconds]);
 
   const [simulatedLocation, setSimulatedLocation] = useState<Coordinate | null>(null);
   const [bearing, setBearing] = useState(0);
-
-  useEffect(() => {
-    isPausedRef.current = isPaused;
-  }, [isPaused]);
 
   // ── Timer: counts up while running and not paused ──
   useEffect(() => {
@@ -192,11 +207,12 @@ export function RunScreen() {
   useEffect(() => {
     if (!isRunning) return;
     const poll = setInterval(async () => {
+      if (!mirrorTrackerRef.current) return;
       const state = await readBgState();
+      if (!mirrorTrackerRef.current) return;
       const trace = state.gpsTrace;
       if (trace.length > 0) {
         setSimulatedLocation(trace[trace.length - 1]);
-        gpsTraceRef.current = trace;
       }
       if (trace.length >= 2) {
         setBearing(calcBearing(trace[trace.length - 2], trace[trace.length - 1]));
@@ -216,10 +232,8 @@ export function RunScreen() {
         const ALERT_COOLDOWN_MS = 30_000;
         if (prev !== null && prev !== inside && now - lastBoundaryAlertRef.current > ALERT_COOLDOWN_MS) {
           lastBoundaryAlertRef.current = now;
-          if (!inside) {
-            Speech.speak("You've left your area", { language: 'en', rate: 0.9 });
-          } else {
-            Speech.speak("Back in your area", { language: 'en', rate: 0.9 });
+          if (settingsRef.current.voiceEnabled) {
+            Speech.speak(inside ? 'Back in your area' : "You've left your area", { language: 'en', rate: 0.9 });
           }
         }
       }
@@ -233,64 +247,88 @@ export function RunScreen() {
   useEffect(() => {
     if (!isRunning) return;
     const sub = AppState.addEventListener('change', async (state) => {
-      if (state === 'active') {
+      if (state === 'active' && mirrorTrackerRef.current) {
         const bgState = await readBgState();
-        setElapsedSeconds(bgState.elapsedSeconds);
+        if (mirrorTrackerRef.current) setElapsedSeconds(bgState.elapsedSeconds);
       }
     });
     return () => sub.remove();
   }, [isRunning]);
 
   async function handleStartRun() {
+    if (starting) return;
     // Without a first GPS fix there is nothing to anchor the run to.
     if (!location) {
-      Alert.alert('Still finding you', "We don't have your location yet. Wait a moment and try again.");
+      if (permissionDenied) {
+        const choice = await ask(
+          'Location is off for Roamer',
+          'Roamer needs your location to track a run. Turn it on in Settings → Permissions → Location.',
+          ['Not now', 'Open Settings'],
+        );
+        if (choice === 'Open Settings') Linking.openSettings();
+      } else {
+        Alert.alert('Still finding you', "We don't have your location yet. Wait a moment and try again.");
+      }
       return;
     }
-    let granted = false;
+
+    setStarting(true);
     try {
-      const result = await Location.getBackgroundPermissionsAsync();
-      granted = result.granted;
-    } catch {
-      // Permission not declared in manifest — treat as not granted
-      granted = false;
+      // Everything that needs a decision is asked before the clock starts, not on top of a running run.
+
+      // Android 13+: the tracking notification can only be shown with this permission.
+      if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
+        try {
+          await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+        } catch {}
+      }
+
+      // "Allow all the time" makes screen-off tracking more reliable on some phones. Asked once;
+      // tracking still runs through the notification if the user says no.
+      let backgroundGranted = false;
+      try {
+        backgroundGranted = (await Location.getBackgroundPermissionsAsync()).granted;
+      } catch {
+        backgroundGranted = false;
+      }
+      if (!backgroundGranted && !(await AsyncStorageLib.getItem(BG_PERMISSION_ASKED_KEY))) {
+        await AsyncStorageLib.setItem(BG_PERMISSION_ASKED_KEY, 'true');
+        const choice = await ask(
+          'Track with the screen off',
+          'Roamer keeps recording your run while your screen is off. For the most reliable tracking, choose "Allow all the time" for location on the next screen.',
+          ['Not now', 'Continue'],
+        );
+        if (choice === 'Continue') {
+          try {
+            await Location.requestBackgroundPermissionsAsync();
+          } catch {}
+        }
+      }
+
+      // Shown once: some phones stop background apps unless battery use is unrestricted.
+      if (!(await AsyncStorageLib.getItem(BATTERY_OPT_KEY))) {
+        await AsyncStorageLib.setItem(BATTERY_OPT_KEY, 'true');
+        const choice = await ask(
+          'For best tracking',
+          "If a run ever stops recording while your screen is off, set Roamer's battery use to Unrestricted in the app's settings.",
+          ['Open Settings', 'Got it'],
+        );
+        if (choice === 'Open Settings') {
+          Linking.openSettings();
+          return; // let the user come back and press Start again
+        }
+      }
+
+      await startRunCore();
+    } finally {
+      setStarting(false);
     }
-    if (!granted) {
-      Alert.alert(
-        'Background location needed',
-        'To track your run when the screen is off, set location permission to "Allow all the time".\n\nSettings → Apps → Roamer → Permissions → Location → Allow all the time',
-        [
-          {
-            text: 'Open Settings',
-            onPress: () => Linking.openSettings(),
-          },
-          {
-            text: 'Start anyway',
-            style: 'cancel',
-            onPress: () => startRunCore(),
-          },
-        ],
-      );
-      return;
-    }
-    await startRunCore();
   }
 
   async function startRunCore() {
-    // Show battery optimization tip once — Samsung kills background services unless
-    // the user sets the app to "Unrestricted" battery usage.
-    const batteryShown = await AsyncStorageLib.getItem(BATTERY_OPT_KEY);
-    if (!batteryShown) {
-      await AsyncStorageLib.setItem(BATTERY_OPT_KEY, 'true');
-      Alert.alert(
-        'For best tracking',
-        'To prevent Roamer from being stopped when your screen is off, go to:\n\nSettings → Battery → Background usage limits → Roamer → Unrestricted',
-        [{ text: 'Got it' }],
-      );
-    }
-
     const startCoord = location;
     const area = activeAreaRef.current;
+    if (!startCoord) return;
 
     setCoveredKm(0);
     setElapsedSeconds(0);
@@ -299,27 +337,30 @@ export function RunScreen() {
     slideY.setValue(0);
     setFollowMode('follow');
     cardSlideY.setValue(0);
-    gpsTraceRef.current = startCoord ? [startCoord] : [];
     setGpsTrace([]);
     setLiveColoredIds(new Set());
+    wasInsideAreaRef.current = null;
+    lastBoundaryAlertRef.current = 0;
 
     // Tracking must start even without an Area — otherwise no GPS trace is recorded
     // and the finished run has nothing to show or save.
-    if (startCoord) {
-      const bgStarted = await startBackgroundTracking(area, startCoord);
-      if (!bgStarted) {
-        // Background task unavailable — fall back to watchPositionAsync.
-        // Each update writes to AsyncStorage via processLocationUpdate so the poll
-        // loop below picks it up identically to the background task path.
-        fallbackSubRef.current = await Location.watchPositionAsync(
-          { accuracy: Location.Accuracy.BestForNavigation, timeInterval: 2000, distanceInterval: 10 },
-          (pos) => {
-            processLocationUpdate({ latitude: pos.coords.latitude, longitude: pos.coords.longitude });
-          },
-        );
-      }
+    const bgStarted = await startBackgroundTracking(area, startCoord);
+    if (!bgStarted) {
+      // Background task unavailable — fall back to watchPositionAsync.
+      // Each update writes to AsyncStorage via processLocationUpdate so the poll
+      // loop picks it up identically to the background task path.
+      fallbackSubRef.current = await Location.watchPositionAsync(
+        { accuracy: Location.Accuracy.BestForNavigation, timeInterval: 2000, distanceInterval: 10 },
+        (pos) => {
+          processLocationUpdate(
+            { latitude: pos.coords.latitude, longitude: pos.coords.longitude },
+            { accuracy: pos.coords.accuracy, timestamp: pos.timestamp },
+          );
+        },
+      );
     }
 
+    mirrorTrackerRef.current = true;
     setIsRunning(true);
   }
 
@@ -333,7 +374,36 @@ export function RunScreen() {
     await resumeBackgroundTracking();
   }
 
+  // Moves a run from "being tracked" to the summary screen. The finished run is written to
+  // storage first, so it survives the app being closed before the user taps Save.
+  async function showSummary(state: BgState, areaId: string | null, notice: string | null) {
+    mirrorTrackerRef.current = false;
+    if (state.gpsTrace.length === 0) {
+      await clearBgState();
+      setIsRunning(false);
+      setIsPaused(false);
+      return;
+    }
+    setGpsTrace(state.gpsTrace);
+    setCoveredKm(state.coveredKm);
+    setElapsedSeconds(state.elapsedSeconds);
+    setLiveColoredIds(state.coloredIds);
+    await savePendingRun({
+      gpsTrace: state.gpsTrace,
+      coveredKm: state.coveredKm,
+      elapsedSeconds: state.elapsedSeconds,
+      coloredIds: [...state.coloredIds],
+      areaId,
+    });
+    await clearBgState();
+    setSummaryNotice(notice);
+    setIsRunning(false);
+    setIsPaused(false);
+    setIsFinished(true);
+  }
+
   async function handleFinishRun() {
+    mirrorTrackerRef.current = false;
     fallbackSubRef.current?.remove();
     fallbackSubRef.current = null;
     wasInsideAreaRef.current = null;
@@ -341,55 +411,79 @@ export function RunScreen() {
     await stopBackgroundTracking();
     // Read final state from AsyncStorage before clearing it
     const state = await readBgState();
-    setGpsTrace(state.gpsTrace);
-    setCoveredKm(state.coveredKm);
-    setElapsedSeconds(state.elapsedSeconds);
-    setLiveColoredIds(state.coloredIds);
-    // Persist the finished run before wiping the live tracking state, so it survives
-    // the app being closed on the summary screen before the user taps Save.
-    await savePendingRun({
-      gpsTrace: state.gpsTrace,
-      coveredKm: state.coveredKm,
-      elapsedSeconds: state.elapsedSeconds,
-      coloredIds: [...state.coloredIds],
-      areaId: activeAreaRef.current?.id ?? null,
-    });
-    await clearBgState();
-    setIsRunning(false);
-    setIsPaused(false);
-    setIsFinished(true);
+    await showSummary(state, activeAreaRef.current?.id ?? null, null);
   }
 
-  // Restore a finished run that was never saved (app closed on the summary screen).
+  // Makes the given area the active one (used when a run is brought back after a restart).
+  async function restoreArea(areaId: string | null) {
+    if (!areaId) return;
+    const loaded = await loadAreas();
+    const area = loaded.find((a) => a.id === areaId);
+    if (!area) return;
+    activeAreaIdRef.current = area.id;
+    activeAreaRef.current = area;
+    setAreas(loaded);
+    setActiveArea(area);
+  }
+
+  // On opening the screen: pick up a run that was cut off when the app was closed.
   useEffect(() => {
     (async () => {
+      // 1. A run that was still being tracked.
+      const unfinished = await getUnfinishedRun();
+      if (unfinished) {
+        await restoreArea(unfinished.areaId);
+        if (unfinished.trackingAlive) {
+          // Location updates never stopped — put the running screen back as it was.
+          const state = await readBgState();
+          if (state.gpsTrace.length > 0) setSimulatedLocation(state.gpsTrace[state.gpsTrace.length - 1]);
+          setCoveredKm(state.coveredKm);
+          setElapsedSeconds(state.elapsedSeconds);
+          setLiveColoredIds(state.coloredIds);
+          setIsPaused(state.isPaused);
+          mirrorTrackerRef.current = true;
+          setIsRunning(true);
+        } else {
+          // Tracking stopped along with the app — all that can be done is keep what was recorded.
+          await stopBackgroundTracking();
+          const state = await readBgState({ untilLastFix: true });
+          await showSummary(state, unfinished.areaId, 'This run was cut short when the app closed. This is what was recorded up to then.');
+        }
+        return;
+      }
+
+      // 2. A finished run that was never saved (app closed on the summary screen).
       const pending = await loadPendingRun();
       if (!pending || pending.gpsTrace.length === 0) return;
-      if (pending.areaId) {
-        const loaded = await loadAreas();
-        const area = loaded.find((a) => a.id === pending.areaId);
-        if (area) {
-          activeAreaIdRef.current = area.id;
-          setAreas(loaded);
-          setActiveArea(area);
-        }
-      }
+      await restoreArea(pending.areaId);
       setGpsTrace(pending.gpsTrace);
       setCoveredKm(pending.coveredKm);
       setElapsedSeconds(pending.elapsedSeconds);
       setLiveColoredIds(new Set(pending.coloredIds));
+      setSummaryNotice("This run wasn't saved last time. Save it or discard it.");
       setIsFinished(true);
     })();
   }, []);
 
-  function handleHome() {
+  // Leaves the summary screen (after saving, or after discarding the run).
+  function leaveSummary() {
     clearPendingRun();
     setIsFinished(false);
+    setSummaryNotice(null);
     setSimulatedLocation(null);
+    setGpsTrace([]);
+    setLiveColoredIds(new Set());
     setCoveredKm(0);
     setElapsedSeconds(0);
     setBearing(0);
     setFollowMode('follow');
+    // The area's painted streets changed if the run was saved — show the fresh copy.
+    loadAreas().then((loaded) => {
+      setAreas(loaded);
+      const current = loaded.find((a) => a.id === activeAreaIdRef.current) ?? loaded[0] ?? null;
+      setActiveArea(current);
+      activeAreaIdRef.current = current?.id ?? null;
+    });
   }
 
   if (isFinished && gpsTrace.length >= 1) {
@@ -397,33 +491,46 @@ export function RunScreen() {
       <RunSummaryScreen
         coveredKm={coveredKm}
         elapsedSeconds={elapsedSeconds}
-        onHome={handleHome}
+        units={settings.units}
+        onHome={leaveSummary}
+        onDiscard={leaveSummary}
         activeArea={activeArea}
         gpsTrace={gpsTrace}
         liveColoredIds={liveColoredIds}
+        notice={summaryNotice}
       />
     );
   }
 
   const displayLocation = simulatedLocation ?? location;
+  const privacyOn = privacyHideLocation || privacyHideLabels || privacyShowAreaBadges;
+  const outsideActiveArea =
+    !!displayLocation && !!activeArea?.polygon && activeArea.polygon.length >= 3 &&
+    !isPointInPolygon(displayLocation, activeArea.polygon);
 
   return (
-    <KeyboardAvoidingView
-      style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-    >
+    <View style={styles.container}>
       <StatusBar style="dark" />
 
       <View style={styles.mapArea}>
-        {locationLoading && (
+        {locationLoading && !displayLocation && (
           <View style={styles.centered}>
             <ActivityIndicator size="large" color="#4CAF50" />
             <Text style={styles.loadingText}>Getting your location...</Text>
           </View>
         )}
-        {locationError && (
-          <View style={styles.centered}>
+        {locationError && !displayLocation && (
+          <View style={styles.centered} testID="location-error">
+            <Text style={styles.errorTitle}>{permissionDenied ? 'Location is off for Roamer' : 'No location yet'}</Text>
             <Text style={styles.errorText}>{locationError}</Text>
+            {permissionDenied && (
+              <TouchableOpacity style={styles.errorButton} onPress={() => Linking.openSettings()} activeOpacity={0.8} testID="open-settings-button">
+                <Text style={styles.errorButtonText}>Open Settings</Text>
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity onPress={retryLocation} activeOpacity={0.6} style={styles.errorRetry} testID="retry-location-button">
+              <Text style={styles.errorRetryText}>Try again</Text>
+            </TouchableOpacity>
           </View>
         )}
         {displayLocation && (
@@ -438,7 +545,6 @@ export function RunScreen() {
             areas={areas}
             activeAreaId={activeArea?.id ?? null}
             liveColoredIds={liveColoredIds}
-            legendBottom={CARD_COLLAPSED_VISIBLE + 16}
             hideLocation={privacyHideLocation}
             hideMapLabels={privacyHideLabels}
             showAreaNameBadges={privacyShowAreaBadges}
@@ -451,11 +557,12 @@ export function RunScreen() {
             style={[styles.areaBtn, { top: insets.top + 8 }]}
             onPress={() => setShowMyAreas(true)}
             activeOpacity={0.85}
+            testID="my-areas-button"
           >
             <Text style={styles.areaBtnText}>My Areas</Text>
             {activeArea && (
-              <Text style={styles.areaBtnSub}>
-                {activeArea.name} · {Math.round((activeArea.coloredSegmentIds.length / Math.max(activeArea.segments.length, 1)) * 100)}% explored
+              <Text style={styles.areaBtnSub} numberOfLines={1}>
+                {activeArea.name} · {areaPercent(activeArea)}% explored
               </Text>
             )}
           </TouchableOpacity>
@@ -464,9 +571,10 @@ export function RunScreen() {
 
         {/* Privacy modal */}
         <Modal visible={showPrivacyModal} transparent animationType="fade" onRequestClose={() => setShowPrivacyModal(false)}>
-          <Pressable style={{ flex: 1 }} onPress={() => setShowPrivacyModal(false)}>
-            <Pressable style={[styles.privacyCard, { top: insets.top + 60, left: 16 }]} onPress={() => {}}>
-              <Text style={styles.privacyTitle}>Privacy Mode</Text>
+          <Pressable style={styles.privacyOverlay} onPress={() => setShowPrivacyModal(false)}>
+            <Pressable style={styles.privacyCard} onPress={() => {}}>
+              <Text style={styles.privacyTitle}>Map display</Text>
+              <Text style={styles.privacyHint}>Handy before taking a screenshot to share.</Text>
 
               <View style={styles.privacyRow}>
                 <Text style={styles.privacyLabel}>📍  Hide my location</Text>
@@ -547,9 +655,10 @@ export function RunScreen() {
           <RunningScreen
             coveredKm={coveredKm}
             elapsedSeconds={elapsedSeconds}
-            totalKm={0}
             isPaused={isPaused}
             units={settings.units}
+            areaName={activeArea?.name ?? null}
+            paintedCount={liveColoredIds.size}
             onPause={handlePause}
             onResume={handleResume}
             onFinish={handleFinishRun}
@@ -570,12 +679,14 @@ export function RunScreen() {
             <Text style={styles.appTitle}>Roamer</Text>
             {displayLocation ? (
               <TouchableOpacity
-                style={[styles.privacyBtn, (privacyHideLocation || privacyHideLabels || privacyShowAreaBadges) && styles.privacyBtnActive]}
+                style={[styles.privacyBtn, privacyOn && styles.privacyBtnActive]}
                 onPress={() => setShowPrivacyModal(true)}
                 activeOpacity={0.85}
+                accessibilityLabel="Map display options"
+                testID="privacy-button"
               >
                 <Image
-                  source={(privacyHideLocation || privacyHideLabels || privacyShowAreaBadges)
+                  source={privacyOn
                     ? require('../../assets/icons/privacy-mode-white.png')
                     : require('../../assets/icons/privacy-mode-dark.png')}
                   style={styles.privacyBtnIcon}
@@ -585,16 +696,38 @@ export function RunScreen() {
               <View style={styles.cardHeaderSpacer} />
             )}
           </View>
+
+          {/* What will happen if they press Start right now */}
+          {displayLocation && areas.length === 0 && (
+            <View style={styles.hintBox} testID="no-area-hint">
+              <Text style={styles.hintText}>Draw an area first — the streets you run inside it get painted on your map.</Text>
+              <TouchableOpacity
+                style={styles.hintButton}
+                onPress={() => setShowCreateArea(true)}
+                activeOpacity={0.8}
+                testID="create-first-area-button"
+              >
+                <Text style={styles.hintButtonText}>＋  Create your first area</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+          {displayLocation && activeArea && outsideActiveArea && (
+            <Text style={styles.hintInline} testID="outside-area-hint">
+              You're outside {activeArea.name}. Streets are only painted inside it.
+            </Text>
+          )}
+
           <TouchableOpacity
-            style={styles.startRunButton}
+            style={[styles.startRunButton, (!displayLocation || starting) && styles.startRunButtonDim]}
             onPress={handleStartRun}
             activeOpacity={0.8}
+            testID="start-run-button"
           >
             <Text style={styles.startRunButtonText}>▶  Start Run</Text>
           </TouchableOpacity>
         </Animated.View>
       )}
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 
@@ -611,6 +744,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 16,
     right: 16,
+    maxWidth: '70%',
     backgroundColor: '#fff',
     borderRadius: 14,
     paddingVertical: 8,
@@ -622,7 +756,7 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   areaBtnText: { fontSize: 14, fontWeight: '700', color: '#1A1A1A' },
-  areaBtnSub: { fontSize: 11, color: '#4CAF50', fontWeight: '600', marginTop: 2 },
+  areaBtnSub: { fontSize: 11, color: '#2E7D32', fontWeight: '600', marginTop: 2 },
   privacyBtn: {
     backgroundColor: '#F5F5F5',
     borderRadius: 12,
@@ -635,26 +769,32 @@ const styles = StyleSheet.create({
     backgroundColor: '#7C3AED',
   },
   privacyBtnIcon: { width: 24, height: 24 },
-  privacyOverlay: { flex: 1 },
+  privacyOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.25)', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32 },
   privacyCard: {
-    position: 'absolute',
     backgroundColor: '#fff',
     borderRadius: 16,
     padding: 16,
-    minWidth: 240,
+    width: '100%',
+    maxWidth: 340,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.15,
     shadowRadius: 8,
     elevation: 8,
   },
-  privacyTitle: { fontSize: 13, fontWeight: '700', color: '#888', letterSpacing: 1, textTransform: 'uppercase', marginBottom: 12 },
+  privacyTitle: { fontSize: 13, fontWeight: '700', color: '#666', letterSpacing: 1, textTransform: 'uppercase' },
+  privacyHint: { fontSize: 12, color: '#757575', marginTop: 2, marginBottom: 10 },
   privacyRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 4 },
   privacyLabel: { fontSize: 14, fontWeight: '600', color: '#1A1A1A' },
   privacyDivider: { height: 1, backgroundColor: '#F0F0F0', marginVertical: 6 },
-  centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
+  centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, paddingHorizontal: 32 },
   loadingText: { fontSize: 14, color: '#666' },
-  errorText: { fontSize: 14, color: '#E53935', textAlign: 'center', paddingHorizontal: 24 },
+  errorTitle: { fontSize: 18, fontWeight: '700', color: '#1A1A1A', textAlign: 'center' },
+  errorText: { fontSize: 14, color: '#666', textAlign: 'center', lineHeight: 20 },
+  errorButton: { marginTop: 4, backgroundColor: '#4CAF50', borderRadius: 24, paddingVertical: 12, paddingHorizontal: 28 },
+  errorButtonText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  errorRetry: { paddingVertical: 8, paddingHorizontal: 16 },
+  errorRetryText: { color: '#2E7D32', fontSize: 14, fontWeight: '600' },
   card: {
     position: 'absolute',
     bottom: 0,
@@ -664,9 +804,9 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     paddingTop: 12,
-    paddingBottom: 60,
+    paddingBottom: 24,
     paddingHorizontal: 24,
-    gap: 16,
+    gap: 14,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: -2 },
     shadowOpacity: 0.08,
@@ -689,6 +829,11 @@ const styles = StyleSheet.create({
   },
   cardHeaderSpacer: { width: 40 },
   appTitle: { flex: 1, fontSize: 22, fontWeight: 'bold', color: '#1A1A1A', textAlign: 'center' },
+  hintBox: { width: '100%', backgroundColor: '#F1F8E9', borderRadius: 14, padding: 14, gap: 10 },
+  hintText: { fontSize: 14, color: '#33691E', lineHeight: 20, textAlign: 'center' },
+  hintButton: { backgroundColor: '#1A1A1A', borderRadius: 12, paddingVertical: 12, alignItems: 'center' },
+  hintButtonText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  hintInline: { fontSize: 13, color: '#8D6E00', textAlign: 'center', lineHeight: 18 },
   startRunButton: {
     backgroundColor: '#4CAF50',
     paddingVertical: 16,
@@ -698,5 +843,6 @@ const styles = StyleSheet.create({
     width: '100%',
     minHeight: 54,
   },
+  startRunButtonDim: { opacity: 0.55 },
   startRunButtonText: { color: '#fff', fontSize: 18, fontWeight: '800', letterSpacing: 0.5 },
 });

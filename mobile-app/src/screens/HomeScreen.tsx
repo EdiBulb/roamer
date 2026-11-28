@@ -1,9 +1,11 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RunCard } from '../components/RunCard';
 import { RunDetailModal } from '../components/RunDetailModal';
 import { useRunHistory } from '../hooks/useRunHistory';
+import { useSettings } from '../hooks/useSettings';
 import { Area, RunRecord } from '../types';
 import { recalculateAreaColoredSegments, loadAreas } from '../services/areaStorage';
 
@@ -12,6 +14,9 @@ export function HomeScreen() {
   const [detailRecord, setDetailRecord] = useState<RunRecord | null>(null);
   const [areas, setAreas] = useState<Area[]>([]);
   const [selectedAreaId, setSelectedAreaId] = useState<string | null>(null);
+  const { settings } = useSettings();
+  const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
 
   const areasWithRuns = areas.filter(a => history.some(r => r.areaId === a.id));
   const filteredHistory = selectedAreaId
@@ -22,6 +27,13 @@ export function HomeScreen() {
     refresh();
     loadAreas().then(setAreas);
   }, [refresh]));
+
+  // The selected area can disappear (deleted, merged, or its last run removed). Fall back to
+  // "All" instead of leaving a filter active that no chip shows.
+  const selectedStillListed = selectedAreaId === null || areasWithRuns.some(a => a.id === selectedAreaId);
+  useEffect(() => {
+    if (!selectedStillListed) setSelectedAreaId(null);
+  }, [selectedStillListed]);
 
   function handleMemoSaved(id: string, memo: string) {
     refresh();
@@ -51,7 +63,7 @@ export function HomeScreen() {
 
   return (
     <View style={styles.container}>
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: insets.top + 24 }]}>
         <Text style={styles.title}>Discoveries</Text>
         {history.length > 0 && (
           <Text style={styles.subtitle}>{filteredHistory.length} run{filteredHistory.length !== 1 ? 's' : ''} recorded</Text>
@@ -70,7 +82,7 @@ export function HomeScreen() {
               onPress={() => setSelectedAreaId(null)}
               activeOpacity={0.7}
             >
-              <Text style={[styles.filterChipText, selectedAreaId === null && styles.filterChipTextActive]}>전체</Text>
+              <Text style={[styles.filterChipText, selectedAreaId === null && styles.filterChipTextActive]}>All</Text>
             </TouchableOpacity>
             {areasWithRuns.map(area => (
               <TouchableOpacity
@@ -90,14 +102,29 @@ export function HomeScreen() {
         <View style={styles.empty}>
           <Text style={styles.emptyEmoji}>🏃</Text>
           <Text style={styles.emptyTitle}>{selectedAreaId ? 'No runs in this area' : 'No runs yet'}</Text>
-          <Text style={styles.emptySubtitle}>{selectedAreaId ? 'Try selecting a different area' : 'Complete your first run to see it here'}</Text>
+          <Text style={styles.emptySubtitle}>{selectedAreaId ? 'Try selecting a different area' : 'Draw an area, run its streets, and your runs will show up here.'}</Text>
+          {!selectedAreaId && (
+            <TouchableOpacity
+              style={styles.emptyButton}
+              onPress={() => navigation.navigate('Run' as never)}
+              activeOpacity={0.8}
+              testID="empty-start-button"
+            >
+              <Text style={styles.emptyButtonText}>Go to Journey</Text>
+            </TouchableOpacity>
+          )}
         </View>
       ) : (
         <FlatList
           data={filteredHistory}
           keyExtractor={(item: RunRecord) => item.id}
           renderItem={({ item }) => (
-            <RunCard record={item} onPress={() => setDetailRecord(item)} />
+            <RunCard
+              record={item}
+              units={settings.units}
+              areaName={areas.find(a => a.id === item.areaId)?.name}
+              onPress={() => setDetailRecord(item)}
+            />
           )}
           contentContainerStyle={styles.list}
           showsVerticalScrollIndicator={false}
@@ -107,6 +134,7 @@ export function HomeScreen() {
       {detailRecord && (
         <RunDetailModal
           record={detailRecord}
+          units={settings.units}
           areaName={areas.find(a => a.id === detailRecord?.areaId)?.name}
           onClose={() => setDetailRecord(null)}
           onMemoSaved={handleMemoSaved}
@@ -122,14 +150,13 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F5F5F5' },
   header: {
     backgroundColor: '#fff',
-    paddingTop: 60,
     paddingBottom: 20,
     paddingHorizontal: 24,
     borderBottomWidth: 1,
     borderBottomColor: '#F0F0F0',
   },
   title: { fontSize: 28, fontWeight: '800', color: '#1A1A1A' },
-  subtitle: { fontSize: 14, color: '#BDBDBD', marginTop: 4 },
+  subtitle: { fontSize: 14, color: '#757575', marginTop: 4 },
   filterBar: { backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: '#F0F0F0' },
   filterBarContent: { paddingHorizontal: 16, paddingVertical: 10, gap: 8, flexDirection: 'row', alignItems: 'center' },
   filterChip: {
@@ -141,12 +168,14 @@ const styles = StyleSheet.create({
     borderColor: '#E0E0E0',
   },
   filterChipActive: { backgroundColor: '#1A1A1A', borderColor: '#1A1A1A' },
-  filterChipText: { fontSize: 13, fontWeight: '600', color: '#888' },
+  filterChipText: { fontSize: 13, fontWeight: '600', color: '#666' },
   filterChipTextActive: { color: '#fff' },
   list: { paddingTop: 16, paddingBottom: 32 },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
   emptyEmoji: { fontSize: 56 },
   emptyTitle: { fontSize: 20, fontWeight: '700', color: '#1A1A1A' },
-  emptySubtitle: { fontSize: 14, color: '#BDBDBD', textAlign: 'center', paddingHorizontal: 40 },
+  emptySubtitle: { fontSize: 14, color: '#757575', textAlign: 'center', paddingHorizontal: 40 },
+  emptyButton: { marginTop: 8, backgroundColor: '#4CAF50', borderRadius: 24, paddingVertical: 12, paddingHorizontal: 28 },
+  emptyButtonText: { color: '#fff', fontSize: 15, fontWeight: '700' },
 });

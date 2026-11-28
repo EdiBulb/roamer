@@ -4,10 +4,11 @@ import { deleteRunRecord, loadRunHistory, saveRunRecord, updateRunRecord } from 
 
 export function useRunHistory() {
   const [history, setHistory] = useState<RunRecord[]>([]);
+  // Only true until the first load finishes. Later refreshes swap the list in place — showing
+  // a full-screen spinner each time made the list flash and lose its scroll position.
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
-    setLoading(true);
     const records = await loadRunHistory();
     setHistory(records);
     setLoading(false);

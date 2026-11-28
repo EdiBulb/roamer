@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import {
-  Animated, ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, Platform, StyleSheet,
+  Alert, Animated, ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, Platform, StyleSheet,
   Text, TextInput, TouchableOpacity, View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,6 +9,12 @@ import { Coordinate, Area, RoadSegment } from '../types';
 import { fetchSegmentsInPolygon } from '../services/overpassApi';
 import { saveArea } from '../services/areaStorage';
 import { MAPBOX_TOKEN, COLOR_NEW, COLOR_EXPLORED } from '../constants';
+import { polygonAreaKm2 } from '../utils/geo';
+
+// Above this size the street lookup usually times out, and matching a run against so many
+// streets gets slow. Between the two limits the user is warned but may continue.
+const WARN_AREA_KM2 = 4;
+const MAX_AREA_KM2 = 20;
 
 MapboxGL.setAccessToken(MAPBOX_TOKEN);
 
@@ -122,9 +128,19 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
   }
 
   function handleClose() {
+    if (fetchStatus === 'loading') return; // the street lookup cannot be interrupted half-way
+    if (vertices.length >= 3) {
+      Alert.alert('Discard this area?', 'The shape you drew will be lost.', [
+        { text: 'Keep drawing', style: 'cancel' },
+        { text: 'Discard', style: 'destructive', onPress: () => { reset(); onClose(); } },
+      ]);
+      return;
+    }
     reset();
     onClose();
   }
+
+  const areaKm2 = polygonAreaKm2(vertices);
 
   function handleMapPress(feature: GeoJSON.Feature) {
     if (step !== 'draw') return;
@@ -138,6 +154,17 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
 
   function handleConfirmPolygon() {
     if (vertices.length < 3) return;
+    if (areaKm2 > MAX_AREA_KM2) {
+      Alert.alert('That area is too big', `Areas can be up to ${MAX_AREA_KM2} km². This one is ${areaKm2.toFixed(1)} km² — try drawing a neighbourhood instead of a whole city.`);
+      return;
+    }
+    if (areaKm2 > WARN_AREA_KM2) {
+      Alert.alert('Big area', `This area is ${areaKm2.toFixed(1)} km². Big areas take longer to load and a lot of running to conquer.`, [
+        { text: 'Make it smaller', style: 'cancel' },
+        { text: 'Continue', onPress: () => setStep('name') },
+      ]);
+      return;
+    }
     setStep('name');
   }
 
@@ -147,13 +174,20 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
     setFetchStatus('loading');
     try {
       const segments: RoadSegment[] = await fetchSegmentsInPolygon(vertices);
+      if (segments.length === 0) {
+        // An area with no streets could never be painted — it would sit at 0% forever.
+        setFetchStatus('idle');
+        setStep('draw');
+        Alert.alert('No streets found', "We couldn't find any streets or paths inside this shape. Try drawing it somewhere else, or make it bigger.");
+        return;
+      }
       const center = polygonCenter(vertices);
       const radiusKm = polygonRadiusKm(center, vertices);
       const area: Area = {
         id: Date.now().toString(),
         name: name.trim(),
         center,
-        radiusKm,
+        radiusKm: Math.round(radiusKm * 10) / 10,
         polygon: vertices,
         segments,
         coloredSegmentIds: [],
@@ -218,12 +252,19 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
     anim.interpolate({ inputRange: [0, 1], outputRange: [0.75, 0] });
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={handleClose}>
+    <Modal visible={visible} animationType="slide" onRequestClose={step === 'name' && fetchStatus !== 'loading' ? () => setStep('draw') : handleClose}>
       <View style={{ flex: 1 }}>
-      {step === 'draw' ? (
         <View style={styles.container}>
           {/* Map */}
-          <MapboxGL.MapView style={styles.map} onPress={handleMapPress}>
+          <MapboxGL.MapView
+            style={styles.map}
+            styleURL={MapboxGL.StyleURL.Street}
+            scaleBarEnabled={false}
+            logoPosition={{ bottom: Math.max(insets.bottom, 24) + 64, left: 16 }}
+            attributionPosition={{ bottom: Math.max(insets.bottom, 24) + 64, left: 104 }}
+            onPress={handleMapPress}
+            testID="area-draw-map"
+          >
             <MapboxGL.Camera
               ref={cameraRef}
               centerCoordinate={[location.longitude, location.latitude]}
@@ -305,8 +346,10 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
             ))}
           </MapboxGL.MapView>
 
+          {step === 'draw' && (
+          <>
           {/* Instruction header */}
-          <View style={[styles.header, { pointerEvents: 'none' }]}>
+          <View style={[styles.header, { top: insets.top + 12, pointerEvents: 'none' }]}>
             <Text style={styles.headerText}>
               {draggingIndex !== null
                 ? 'Drag to new position — release to place'
@@ -314,13 +357,13 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
                 ? 'Tap on the map to draw your area'
                 : vertices.length < 3
                 ? `${vertices.length} point${vertices.length > 1 ? 's' : ''} — need at least 3`
-                : `${vertices.length} points — hold a dot to move it`}
+                : `${areaKm2.toFixed(2)} km² — hold a dot to move it`}
             </Text>
           </View>
 
           {/* Bottom controls */}
           <View style={[styles.controls, { bottom: Math.max(insets.bottom, 24) }]}>
-            <TouchableOpacity style={styles.cancelBtn} onPress={handleClose} activeOpacity={0.7}>
+            <TouchableOpacity style={styles.cancelBtn} onPress={handleClose} activeOpacity={0.7} testID="area-cancel-button">
               <Text style={styles.cancelText}>✕ Cancel</Text>
             </TouchableOpacity>
             <TouchableOpacity
@@ -328,6 +371,7 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
               onPress={handleUndo}
               disabled={vertices.length === 0}
               activeOpacity={0.7}
+              testID="area-undo-button"
             >
               <Text style={styles.undoText}>↩ Undo</Text>
             </TouchableOpacity>
@@ -336,20 +380,24 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
               onPress={handleConfirmPolygon}
               disabled={vertices.length < 3}
               activeOpacity={0.8}
+              testID="area-confirm-button"
             >
               <Text style={styles.confirmText}>Confirm →</Text>
             </TouchableOpacity>
           </View>
+          </>
+          )}
         </View>
-      ) : (
-        /* Name step */
+
+      {step === 'name' && (
+        /* Name step — laid over the map, so the drawn shape stays visible behind it */
         <KeyboardAvoidingView
-          style={styles.nameContainer}
+          style={[StyleSheet.absoluteFill, styles.nameContainer]}
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >
           <View style={styles.nameCard}>
             <Text style={styles.title}>Name your area</Text>
-            <Text style={styles.subtitle}>{vertices.length} points drawn</Text>
+            <Text style={styles.subtitle}>{areaKm2.toFixed(2)} km² · {vertices.length} points</Text>
 
             <TextInput
               style={styles.input}
@@ -360,6 +408,8 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
               maxLength={30}
               autoFocus
               returnKeyType="done"
+              onSubmitEditing={handleCreate}
+              testID="area-name-input"
             />
 
             {fetchStatus === 'loading' && (
@@ -368,13 +418,14 @@ export function CreateAreaModal({ visible, location, existingAreas, onClose, onC
 
             <View style={styles.buttons}>
               <TouchableOpacity style={styles.backBtn} onPress={() => setStep('draw')} activeOpacity={0.7}>
-                <Text style={styles.cancelText}>← Back</Text>
+                <Text style={styles.backText}>← Back</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.createBtn, (!name.trim() || fetchStatus === 'loading') && styles.createBtnDisabled]}
                 onPress={handleCreate}
                 disabled={!name.trim() || fetchStatus === 'loading'}
                 activeOpacity={0.8}
+                testID="area-create-button"
               >
                 {fetchStatus === 'loading'
                   ? <ActivityIndicator color="#fff" size="small" />
@@ -477,7 +528,6 @@ const styles = StyleSheet.create({
   map: { flex: 1 },
   header: {
     position: 'absolute',
-    top: 56,
     left: 16,
     right: 16,
     backgroundColor: 'rgba(0,0,0,0.6)',
@@ -516,20 +566,21 @@ const styles = StyleSheet.create({
   },
   btnDisabled: { opacity: 0.35 },
   cancelText: { color: '#fff', fontSize: 14, fontWeight: '600' },
+  backText: { color: '#555', fontSize: 14, fontWeight: '600' },
   undoText: { color: '#fff', fontSize: 14, fontWeight: '600' },
   confirmText: { color: '#fff', fontSize: 14, fontWeight: '700' },
   vertex: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
     backgroundColor: '#4CAF50',
     borderWidth: 2,
     borderColor: '#fff',
   },
   activeVertex: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
     backgroundColor: COLOR_NEW,
     borderWidth: 2,
     borderColor: '#fff',
@@ -537,7 +588,7 @@ const styles = StyleSheet.create({
   // Name step
   nameContainer: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+    backgroundColor: 'rgba(0,0,0,0.35)',
     justifyContent: 'flex-end',
   },
   nameCard: {
@@ -549,7 +600,7 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   title: { fontSize: 20, fontWeight: '800', color: '#1A1A1A' },
-  subtitle: { fontSize: 13, color: '#BDBDBD', marginTop: -8 },
+  subtitle: { fontSize: 13, color: '#757575', marginTop: -8 },
   input: {
     borderWidth: 1.5,
     borderColor: '#E0E0E0',
@@ -560,7 +611,7 @@ const styles = StyleSheet.create({
     color: '#1A1A1A',
   },
   errorText: { fontSize: 13, color: '#E53935', textAlign: 'center' },
-  loadingHint: { fontSize: 12, color: '#BDBDBD', textAlign: 'center' },
+  loadingHint: { fontSize: 12, color: '#757575', textAlign: 'center' },
   buttons: { flexDirection: 'row', gap: 12, marginTop: 4 },
   backBtn: {
     flex: 1,
@@ -582,7 +633,7 @@ const styles = StyleSheet.create({
   loadingOverlay: {
     position: 'absolute',
     top: 0, left: 0, right: 0, bottom: 0,
-    backgroundColor: 'rgba(255,255,255,0.96)',
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 0,

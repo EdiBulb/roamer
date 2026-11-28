@@ -34,6 +34,7 @@ function buildHtml(topInset: number, bottomInset: number): string {
     min-width: 100vw;
     height: 100%;
     scroll-snap-align: start;
+    scroll-snap-stop: always;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -230,13 +231,13 @@ function buildHtml(topInset: number, bottomInset: number): string {
           <circle cx="58" cy="188" r="9" fill="#10b981"/>
           <!-- tip label -->
           <rect x="100" y="390" width="130" height="28" rx="14" fill="#10b981" fill-opacity=".14" stroke="#10b981" stroke-opacity=".4" stroke-width="1"/>
-          <text x="165" y="408" text-anchor="middle" font-family="'Space Grotesk',sans-serif" font-weight="600" font-size="12" fill="#6ee7b7">Journey → Draw</text>
+          <text x="165" y="408" text-anchor="middle" font-family="'Space Grotesk',sans-serif" font-weight="600" font-size="12" fill="#6ee7b7">My Areas → Create</text>
         </svg>
       </div>
     </div>
     <div class="text-section">
       <div class="slide-title">Draw your territory</div>
-      <div class="slide-body">In the Journey tab, tap the map to draw a polygon around the area you want to conquer.</div>
+      <div class="slide-body">In the Journey tab, open My Areas and tap Create New Area. Then tap the map to draw the area you want to conquer.</div>
     </div>
   </div>
 
@@ -270,9 +271,9 @@ function buildHtml(topInset: number, bottomInset: number): string {
           <circle cx="150" cy="180" r="17" fill="#10b981" fill-opacity=".25"/>
           <circle cx="150" cy="180" r="10" fill="#10b981"/>
           <!-- painted streets badge -->
-          <rect x="168" y="246" width="144" height="28" rx="14" fill="#10b981" fill-opacity=".18" stroke="#10b981" stroke-opacity=".5" stroke-width="1"/>
-          <circle cx="186" cy="260" r="5" fill="#10b981"/>
-          <text x="200" y="265" font-family="'Space Grotesk',sans-serif" font-weight="600" font-size="13" fill="#6ee7b7">+3 streets painted</text>
+          <rect x="92" y="296" width="144" height="28" rx="14" fill="#0b1725" fill-opacity=".85" stroke="#10b981" stroke-opacity=".5" stroke-width="1"/>
+          <circle cx="110" cy="310" r="5" fill="#10b981"/>
+          <text x="124" y="315" font-family="'Space Grotesk',sans-serif" font-weight="600" font-size="13" fill="#6ee7b7">+3 streets painted</text>
         </svg>
       </div>
     </div>
@@ -417,7 +418,7 @@ function buildHtml(topInset: number, bottomInset: number): string {
     </div>
     <div class="text-section">
       <div class="slide-title">Track your journey</div>
-      <div class="slide-body">Discoveries keeps your run history. Trail tab shows your weekly streak and habits.</div>
+      <div class="slide-body">Discoveries keeps your run history. Trail shows your streak, monthly totals and badges.</div>
     </div>
   </div>
 

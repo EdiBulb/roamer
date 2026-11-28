@@ -1,4 +1,5 @@
 import { Coordinate, RoadSegment } from '../types';
+import { isPointInPolygon } from '../utils/geo';
 
 const OVERLAP_THRESHOLD_KM = 0.035; // 35 meters
 
@@ -50,6 +51,9 @@ export function classifyRouteCoordinates(
   exploredSegments: RoadSegment[],
   areaCenter?: Coordinate,
   areaRadiusKm?: number,
+  // The area's drawn outline. When given it decides what is "outside"; the centre + radius
+  // circle is only a fallback for areas that have no outline.
+  areaPolygon?: Coordinate[],
 ): RouteClassification {
   if (routeCoords.length === 0) return { overlapLines: [], newLines: [], outsideLines: [] };
   if (exploredSegments.length === 0 && !areaCenter) {
@@ -57,10 +61,12 @@ export function classifyRouteCoordinates(
   }
 
   type Tag = 'overlap' | 'new' | 'outside';
+  const isOutside = (pt: Coordinate): boolean => {
+    if (areaPolygon && areaPolygon.length >= 3) return !isPointInPolygon(pt, areaPolygon);
+    return !!areaCenter && areaRadiusKm !== undefined && haversineKm(pt, areaCenter) > areaRadiusKm;
+  };
   const rawTags: Tag[] = routeCoords.map(pt => {
-    if (areaCenter && areaRadiusKm !== undefined && haversineKm(pt, areaCenter) > areaRadiusKm) {
-      return 'outside';
-    }
+    if (isOutside(pt)) return 'outside';
     return isNearExplored(pt, exploredSegments) ? 'overlap' : 'new';
   });
 

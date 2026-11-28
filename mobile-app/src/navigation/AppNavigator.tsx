@@ -42,7 +42,7 @@ export function AppNavigator() {
           fontWeight: '600',
         },
         tabBarActiveTintColor: '#4CAF50',
-        tabBarInactiveTintColor: '#BDBDBD',
+        tabBarInactiveTintColor: '#757575',
       }}
     >
       <Tab.Screen
@@ -50,6 +50,7 @@ export function AppNavigator() {
         component={HomeScreen}
         options={{
           tabBarLabel: 'Discoveries',
+          tabBarButtonTestID: 'tab-discoveries',
           tabBarIcon: ({ focused }) => (
             <Image
               source={focused ? icons.discoveries.active : icons.discoveries.inactive}
@@ -64,6 +65,7 @@ export function AppNavigator() {
         component={RunScreen}
         options={{
           tabBarLabel: 'Journey',
+          tabBarButtonTestID: 'tab-journey',
           tabBarIcon: ({ focused }) => (
             <Image
               source={focused ? icons.journey.active : icons.journey.inactive}
@@ -78,6 +80,7 @@ export function AppNavigator() {
         component={CalendarScreen}
         options={{
           tabBarLabel: 'Trail',
+          tabBarButtonTestID: 'tab-trail',
           tabBarIcon: ({ focused }) => (
             <Image
               source={focused ? icons.trail.active : icons.trail.inactive}

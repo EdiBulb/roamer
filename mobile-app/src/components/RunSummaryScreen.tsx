@@ -1,15 +1,18 @@
 import { useMemo, useRef, useState } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MapboxGL from '@rnmapbox/maps';
 import { MAPBOX_TOKEN, COLOR_NEW, COLOR_OVERLAP, COLOR_OUTSIDE } from '../constants';
 import { Area, Badge, Coordinate, RunRecord } from '../types';
 import { saveRunRecord } from '../services/storage';
 import { clearPendingRun } from '../services/bgTracking';
 import { getNewlyEarnedBadges } from '../services/badges';
-import { matchTraceToSegments } from '../services/overpassApi';
+import { matchTraceToSegments } from '../services/matching';
 import { getTotalColoredSegmentCount, setAreaConquered, updateAreaColoredSegments } from '../services/areaStorage';
 import { classifyRouteCoordinates } from '../services/routeClassifier';
+import { Units, distanceUnitLong, formatDistance, formatDuration, formatPace, paceUnit } from '../utils/format';
+import { areaPercent, isConquered } from '../utils/stats';
 import { ShareCardModal } from './ShareCardModal';
 import { AreaConquestWebView } from './AreaConquestWebView';
 
@@ -18,24 +21,16 @@ MapboxGL.setAccessToken(MAPBOX_TOKEN);
 interface Props {
   coveredKm: number;
   elapsedSeconds: number;
+  units: Units;
+  // Called after the run was saved and the user tapped Done.
   onHome: () => void;
+  // Called when the user chooses to throw the run away instead of saving it.
+  onDiscard: () => void;
   activeArea?: Area | null;
   gpsTrace: Coordinate[];
   liveColoredIds?: Set<string>;
-}
-
-function formatTime(seconds: number): string {
-  const m = Math.floor(seconds / 60).toString().padStart(2, '0');
-  const s = (seconds % 60).toString().padStart(2, '0');
-  return `${m}:${s}`;
-}
-
-function formatPace(distKm: number, seconds: number): string {
-  if (distKm < 0.01) return '--:--';
-  const paceSeconds = seconds / distKm;
-  const m = Math.floor(paceSeconds / 60).toString().padStart(2, '0');
-  const s = Math.floor(paceSeconds % 60).toString().padStart(2, '0');
-  return `${m}:${s}`;
+  // Shown under the title when the run was brought back after the app was closed mid-run.
+  notice?: string | null;
 }
 
 function defaultRunName(): string {
@@ -58,68 +53,77 @@ function getBoundingBox(coordinates: Coordinate[]) {
   return { ne, sw };
 }
 
-export function RunSummaryScreen({ coveredKm, elapsedSeconds, onHome, activeArea, gpsTrace, liveColoredIds }: Props) {
+function toLineFeature(coords: Coordinate[]): GeoJSON.Feature<GeoJSON.LineString> | null {
+  if (coords.length < 2) return null;
+  return {
+    type: 'Feature',
+    properties: {},
+    geometry: { type: 'LineString', coordinates: coords.map(c => [c.longitude, c.latitude]) },
+  };
+}
+
+function toCollection(lines: Coordinate[][]): GeoJSON.FeatureCollection<GeoJSON.LineString> | null {
+  const features = lines.map(toLineFeature).filter((f): f is GeoJSON.Feature<GeoJSON.LineString> => f !== null);
+  return features.length > 0 ? { type: 'FeatureCollection', features } : null;
+}
+
+export function RunSummaryScreen({ coveredKm, elapsedSeconds, units, onHome, onDiscard, activeArea, gpsTrace, liveColoredIds, notice }: Props) {
   const runNameRef = useRef(defaultRunName());
   const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
   const [newBadges, setNewBadges] = useState<Badge[]>([]);
-  const [newStreetCount, setNewStreetCount] = useState<number | null>(null);
   const [badgeModalVisible, setBadgeModalVisible] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [showConquest, setShowConquest] = useState(false);
   const [conquestPct, setConquestPct] = useState(0);
-  const [savedColoredIds, setSavedColoredIds] = useState<string[]>([])
   const [showShareCard, setShowShareCard] = useState(false);
 
   const bounds = getBoundingBox(gpsTrace);
 
-  function toLineFeature(coords: import('../types').Coordinate[]): GeoJSON.Feature<GeoJSON.LineString> | null {
-    if (coords.length < 2) return null;
+  // Streets this run painted: what was painted live, plus anything the whole-trace check
+  // catches that the live check missed. Worked out once, shown before saving and stored on save.
+  const paintedIds = useMemo(() => {
+    if (!activeArea || activeArea.segments.length === 0) return [];
+    const matched = gpsTrace.length >= 2 ? matchTraceToSegments(gpsTrace, activeArea.segments) : [];
+    return Array.from(new Set([...matched, ...(liveColoredIds ?? [])]));
+  }, []);
+
+  const progress = useMemo(() => {
+    if (!activeArea || activeArea.segments.length === 0) return null;
+    const already = new Set(activeArea.coloredSegmentIds);
     return {
-      type: 'Feature',
-      properties: {},
-      geometry: { type: 'LineString', coordinates: coords.map(c => [c.longitude, c.latitude]) },
+      before: areaPercent(activeArea),
+      after: areaPercent(activeArea, paintedIds),
+      newStreets: paintedIds.filter((id) => !already.has(id)).length,
     };
-  }
+  }, []);
 
   const routeClassification = useMemo(() => {
     if (!activeArea) return null;
     const preRunExplored = activeArea.segments.filter(s => activeArea.coloredSegmentIds.includes(s.id));
-    return classifyRouteCoordinates(gpsTrace, preRunExplored, activeArea.center, activeArea.radiusKm);
+    return classifyRouteCoordinates(gpsTrace, preRunExplored, activeArea.center, activeArea.radiusKm, activeArea.polygon);
   }, []);
 
-  const overlapGeoJSON = routeClassification && routeClassification.overlapLines.length > 0
-    ? { type: 'FeatureCollection' as const, features: routeClassification.overlapLines.map(toLineFeature).filter((f): f is GeoJSON.Feature<GeoJSON.LineString> => f !== null) }
-    : null;
-  const newTerritoryGeoJSON = routeClassification && routeClassification.newLines.length > 0
-    ? { type: 'FeatureCollection' as const, features: routeClassification.newLines.map(toLineFeature).filter((f): f is GeoJSON.Feature<GeoJSON.LineString> => f !== null) }
-    : null;
-  const outsideGeoJSON = routeClassification && routeClassification.outsideLines.length > 0
-    ? { type: 'FeatureCollection' as const, features: routeClassification.outsideLines.map(toLineFeature).filter((f): f is GeoJSON.Feature<GeoJSON.LineString> => f !== null) }
-    : null;
-  const plainRouteGeoJSON = !routeClassification && gpsTrace.length >= 2 ? toLineFeature(gpsTrace) : null;
-
-  function triggerConquestAnimation(pct: number) {
-    setConquestPct(pct);
-    setShowConquest(true);
-  }
-
-  // Guards against a second tap while the first save is still writing (would save the run twice).
-  const savingRef = useRef(false);
+  const overlapGeoJSON = routeClassification ? toCollection(routeClassification.overlapLines) : null;
+  const newTerritoryGeoJSON = routeClassification ? toCollection(routeClassification.newLines) : null;
+  const outsideGeoJSON = routeClassification ? toCollection(routeClassification.outsideLines) : null;
+  const plainRouteGeoJSON = !routeClassification ? toLineFeature(gpsTrace) : null;
 
   async function handleSave() {
-    if (savingRef.current) return;
-    savingRef.current = true;
+    if (saving || saved) return; // a second tap while the first save is still writing would save the run twice
+    setSaving(true);
     try {
       await saveRun();
     } catch (e) {
-      savingRef.current = false; // let the user retry
-      throw e;
+      console.error('[RunSummary] save failed:', e);
+      Alert.alert("Couldn't save your run", 'Nothing was lost — please try again.');
+    } finally {
+      setSaving(false);
     }
   }
 
   async function saveRun() {
-    const trace = gpsTrace.length >= 2 ? gpsTrace : null;
-
     const record: RunRecord = {
       id: String(Date.now()),
       name: runNameRef.current.trim() || defaultRunName(),
@@ -129,39 +133,47 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, onHome, activeArea
       routeCoordinates: gpsTrace,
       newStreets: [],
       areaId: activeArea?.id,
+      coloredSegmentIds: paintedIds,
     };
 
     const prevTotal = await getTotalColoredSegmentCount();
 
-    let mergedColoredIds: string[] = [];
+    let conqueredNow = false;
     if (activeArea && activeArea.segments.length > 0) {
-      const matched = trace ? matchTraceToSegments(trace, activeArea.segments) : [];
-      mergedColoredIds = Array.from(new Set([...matched, ...(liveColoredIds ?? [])]));
-      if (mergedColoredIds.length > 0) await updateAreaColoredSegments(activeArea.id, mergedColoredIds);
-
-      // 80% 달성 체크 — 아직 정복되지 않은 경우에만
-      const totalColored = new Set([...activeArea.coloredSegmentIds, ...mergedColoredIds]);
-      if (!activeArea.conquered && totalColored.size >= activeArea.segments.length * 0.8 && activeArea.segments.length > 0) {
+      if (paintedIds.length > 0) await updateAreaColoredSegments(activeArea.id, paintedIds);
+      if (!activeArea.conquered && isConquered(activeArea, paintedIds)) {
         await setAreaConquered(activeArea.id);
-        const pct = Math.round((totalColored.size / activeArea.segments.length) * 100);
-        triggerConquestAnimation(pct);
+        conqueredNow = true;
       }
     }
 
-    await saveRunRecord({ ...record, coloredSegmentIds: mergedColoredIds });
+    await saveRunRecord(record);
     // The run is now in history — drop the unsaved copy so it isn't restored on next launch.
     await clearPendingRun();
 
     const newTotal = await getTotalColoredSegmentCount();
     const earned = getNewlyEarnedBadges(prevTotal, newTotal);
 
-    setNewStreetCount(newTotal - prevTotal);
-    setSavedColoredIds(mergedColoredIds);
     setSaved(true);
+    if (conqueredNow && activeArea) {
+      setConquestPct(areaPercent(activeArea, paintedIds));
+      setShowConquest(true);
+    }
     if (earned.length > 0) {
       setNewBadges(earned);
       setBadgeModalVisible(true);
     }
+  }
+
+  function handleDiscard() {
+    Alert.alert(
+      'Discard this run?',
+      'The run will not be saved and no streets will be painted.',
+      [
+        { text: 'Keep', style: 'cancel' },
+        { text: 'Discard', style: 'destructive', onPress: onDiscard },
+      ],
+    );
   }
 
   function handleDone() {
@@ -171,9 +183,9 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, onHome, activeArea
 
   return (
     <>
-    <ScrollView style={styles.container} contentContainerStyle={styles.content} bounces={false}>
+    <ScrollView style={styles.container} contentContainerStyle={styles.content} bounces={false} keyboardShouldPersistTaps="handled">
       {/* Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: insets.top + 24 }]}>
         <Text style={styles.headerLabel}>Run Complete 🎉</Text>
         <TextInput
           style={styles.nameInput}
@@ -182,39 +194,58 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, onHome, activeArea
           returnKeyType="done"
           selectTextOnFocus
           placeholder="Run name"
+          editable={!saved}
+          maxLength={40}
+          testID="run-name-input"
         />
         <Text style={styles.dateLabel}>
           {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
         </Text>
+        {notice ? <Text style={styles.notice}>{notice}</Text> : null}
       </View>
 
       {/* Hero distance */}
       <View style={styles.heroSection}>
-        <Text style={styles.heroValue}>{coveredKm.toFixed(2)}</Text>
-        <Text style={styles.heroUnit}>kilometers</Text>
+        <Text style={styles.heroValue} testID="summary-distance">{formatDistance(coveredKm, units)}</Text>
+        <Text style={styles.heroUnit}>{distanceUnitLong(units)}</Text>
       </View>
 
       {/* Secondary stats */}
       <View style={styles.statsRow}>
         <View style={styles.stat}>
-          <Text style={styles.statValue}>{formatPace(coveredKm, elapsedSeconds)}</Text>
-          <Text style={styles.statLabel}>Avg. Pace</Text>
+          <Text style={styles.statValue}>{formatPace(coveredKm, elapsedSeconds, units)}</Text>
+          <Text style={styles.statLabel}>Avg. pace ({paceUnit(units)})</Text>
         </View>
         <View style={styles.statDivider} />
         <View style={styles.stat}>
-          <Text style={styles.statValue}>{formatTime(elapsedSeconds)}</Text>
+          <Text style={styles.statValue}>{formatDuration(elapsedSeconds)}</Text>
           <Text style={styles.statLabel}>Time</Text>
         </View>
       </View>
 
-      {/* New streets banner */}
-      {newStreetCount !== null && (
-        <View style={styles.streetsBanner}>
-          <Text style={styles.streetsBannerText}>
-            {newStreetCount > 0
-              ? `🗺️ ${newStreetCount} new segment${newStreetCount !== 1 ? 's' : ''} explored!`
-              : '📍 No new segments this time'}
+      {/* Area progress — the point of the run, so it is shown before saving too */}
+      {activeArea && progress && (
+        <View style={styles.progressCard} testID="area-progress">
+          <View style={styles.progressTop}>
+            <Text style={styles.progressArea} numberOfLines={1}>{activeArea.name}</Text>
+            <Text style={styles.progressPct}>
+              {progress.before === progress.after ? `${progress.after}%` : `${progress.before}% → ${progress.after}%`}
+            </Text>
+          </View>
+          <View style={styles.progressTrack}>
+            <View style={[styles.progressBefore, { width: `${progress.before}%` }]} />
+            <View style={[styles.progressGain, { width: `${Math.max(progress.after - progress.before, 0)}%` }]} />
+          </View>
+          <Text style={styles.progressText}>
+            {progress.newStreets > 0
+              ? `🗺️ ${progress.newStreets} new street${progress.newStreets !== 1 ? 's' : ''} painted`
+              : '📍 No new streets this time'}
           </Text>
+        </View>
+      )}
+      {!activeArea && (
+        <View style={styles.progressCard}>
+          <Text style={styles.progressText}>This run was not in an area, so no streets were painted.</Text>
         </View>
       )}
 
@@ -226,6 +257,8 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, onHome, activeArea
           scrollEnabled={false}
           zoomEnabled={false}
           rotateEnabled={false}
+          pitchEnabled={false}
+          scaleBarEnabled={false}
         >
           <MapboxGL.Camera
             bounds={{ ...bounds, paddingTop: 40, paddingBottom: 40, paddingLeft: 24, paddingRight: 24 }}
@@ -274,16 +307,27 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, onHome, activeArea
       </View>
 
       {!saved ? (
-        <TouchableOpacity style={styles.saveButton} onPress={handleSave} activeOpacity={0.8}>
-          <Text style={styles.saveButtonText}>Save & Go Home</Text>
-        </TouchableOpacity>
+        <View style={styles.unsavedActions}>
+          <TouchableOpacity
+            style={[styles.saveButton, saving && styles.saveButtonBusy]}
+            onPress={handleSave}
+            disabled={saving}
+            activeOpacity={0.8}
+            testID="save-run-button"
+          >
+            <Text style={styles.saveButtonText}>{saving ? 'Saving…' : 'Save Run'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={handleDiscard} disabled={saving} activeOpacity={0.6} style={styles.discardButton} testID="discard-run-button">
+            <Text style={styles.discardText}>Discard run</Text>
+          </TouchableOpacity>
+        </View>
       ) : (
         <View style={styles.buttonRow}>
-          <TouchableOpacity style={styles.doneButton} onPress={handleDone} activeOpacity={0.8}>
+          <TouchableOpacity style={styles.doneButton} onPress={handleDone} activeOpacity={0.8} testID="summary-done-button">
             <Text style={styles.doneButtonText}>Done</Text>
           </TouchableOpacity>
           {activeArea && (
-            <TouchableOpacity style={styles.shareButton} onPress={() => setShowShareCard(true)} activeOpacity={0.8}>
+            <TouchableOpacity style={styles.shareButton} onPress={() => setShowShareCard(true)} activeOpacity={0.8} testID="summary-share-button">
               <Text style={styles.shareButtonText}>📷  Share</Text>
             </TouchableOpacity>
           )}
@@ -292,20 +336,20 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, onHome, activeArea
 
 
       {/* Badge achievement modal */}
-      <Modal visible={badgeModalVisible} transparent animationType="fade">
+      <Modal visible={badgeModalVisible} transparent animationType="fade" onRequestClose={() => setBadgeModalVisible(false)}>
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>New Badge{newBadges.length > 1 ? 's' : ''} Unlocked! 🎉</Text>
             {newBadges.map((badge) => (
               <View key={badge.id} style={styles.badgeRow}>
                 <Text style={styles.badgeEmoji}>{badge.emoji}</Text>
-                <View>
+                <View style={styles.badgeTextCol}>
                   <Text style={styles.badgeName}>{badge.name}</Text>
                   <Text style={styles.badgeDesc}>{badge.description}</Text>
                 </View>
               </View>
             ))}
-            <TouchableOpacity style={styles.modalButton} onPress={() => { setBadgeModalVisible(false); }}>
+            <TouchableOpacity style={styles.modalButton} onPress={() => { setBadgeModalVisible(false); }} testID="badge-continue-button">
               <Text style={styles.modalButtonText}>Continue</Text>
             </TouchableOpacity>
           </View>
@@ -318,8 +362,9 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, onHome, activeArea
         visible={showShareCard}
         onClose={() => setShowShareCard(false)}
         area={activeArea}
-        todayColoredIds={savedColoredIds}
+        todayColoredIds={paintedIds}
         coveredKm={coveredKm}
+        units={units}
         earnedBadge={newBadges[newBadges.length - 1] ?? null}
       />
     )}
@@ -337,16 +382,15 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, onHome, activeArea
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F5F5F5' },
-  content: { paddingBottom: 60 },
+  content: { paddingBottom: 40 },
   header: {
     backgroundColor: '#fff',
-    paddingTop: 60,
     paddingBottom: 20,
     paddingHorizontal: 24,
     alignItems: 'center',
     gap: 8,
   },
-  headerLabel: { fontSize: 14, color: '#888', fontWeight: '600', letterSpacing: 0.5 },
+  headerLabel: { fontSize: 14, color: '#757575', fontWeight: '600', letterSpacing: 0.5 },
   nameInput: {
     fontSize: 20,
     fontWeight: '700',
@@ -357,7 +401,8 @@ const styles = StyleSheet.create({
     minWidth: 200,
     textAlign: 'center',
   },
-  dateLabel: { fontSize: 13, color: '#BDBDBD' },
+  dateLabel: { fontSize: 13, color: '#757575' },
+  notice: { fontSize: 12, color: '#8D6E00', backgroundColor: '#FFF8E1', borderRadius: 8, paddingVertical: 6, paddingHorizontal: 10, textAlign: 'center', overflow: 'hidden' },
   heroSection: {
     backgroundColor: '#fff',
     alignItems: 'center',
@@ -365,7 +410,7 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
   heroValue: { fontSize: 72, fontWeight: '800', color: '#1A1A1A', letterSpacing: -2 },
-  heroUnit: { fontSize: 16, color: '#888', fontWeight: '600', marginTop: -4 },
+  heroUnit: { fontSize: 16, color: '#757575', fontWeight: '600', marginTop: -4 },
   statsRow: {
     flexDirection: 'row',
     backgroundColor: '#fff',
@@ -376,17 +421,23 @@ const styles = StyleSheet.create({
   stat: { flex: 1, alignItems: 'center', gap: 4 },
   statDivider: { width: 1, backgroundColor: '#E0E0E0', marginVertical: 4 },
   statValue: { fontSize: 24, fontWeight: '700', color: '#1A1A1A' },
-  statLabel: { fontSize: 12, color: '#888', letterSpacing: 0.5 },
-  streetsBanner: {
+  statLabel: { fontSize: 12, color: '#757575', letterSpacing: 0.5 },
+  progressCard: {
     backgroundColor: '#E8F5E9',
     marginHorizontal: 16,
     marginTop: 12,
     borderRadius: 12,
     paddingVertical: 12,
     paddingHorizontal: 16,
-    alignItems: 'center',
+    gap: 8,
   },
-  streetsBannerText: { fontSize: 15, fontWeight: '600', color: COLOR_OVERLAP },
+  progressTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  progressArea: { flex: 1, fontSize: 15, fontWeight: '700', color: '#1B5E20' },
+  progressPct: { fontSize: 15, fontWeight: '800', color: '#1B5E20' },
+  progressTrack: { flexDirection: 'row', height: 6, borderRadius: 3, backgroundColor: '#C8E6C9', overflow: 'hidden' },
+  progressBefore: { height: 6, backgroundColor: '#4CAF50' },
+  progressGain: { height: 6, backgroundColor: COLOR_NEW },
+  progressText: { fontSize: 14, fontWeight: '600', color: COLOR_OVERLAP },
   mapContainer: { height: 240, marginTop: 12, marginHorizontal: 16, borderRadius: 16, overflow: 'hidden' },
   map: { flex: 1 },
   legend: {
@@ -402,21 +453,22 @@ const styles = StyleSheet.create({
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   legendDot: { width: 10, height: 10, borderRadius: 5 },
   legendText: { fontSize: 11, fontWeight: '600', color: '#1A1A1A' },
+  unsavedActions: { marginHorizontal: 24, marginTop: 24, marginBottom: 24, gap: 6 },
   saveButton: {
     backgroundColor: '#4CAF50',
-    marginHorizontal: 24,
-    marginTop: 24,
-    marginBottom: 56,
     paddingVertical: 16,
     borderRadius: 28,
     alignItems: 'center',
   },
+  saveButtonBusy: { backgroundColor: '#A5D6A7' },
   saveButtonText: { color: '#fff', fontSize: 16, fontWeight: '700' },
+  discardButton: { alignItems: 'center', paddingVertical: 12 },
+  discardText: { fontSize: 14, fontWeight: '600', color: '#C62828' },
   buttonRow: {
     flexDirection: 'row',
     marginHorizontal: 24,
     marginTop: 24,
-    marginBottom: 56,
+    marginBottom: 24,
     gap: 12,
   },
   doneButton: {
@@ -454,9 +506,10 @@ const styles = StyleSheet.create({
   },
   modalTitle: { fontSize: 20, fontWeight: '800', color: '#1A1A1A', textAlign: 'center' },
   badgeRow: { flexDirection: 'row', alignItems: 'center', gap: 16, width: '100%' },
+  badgeTextCol: { flex: 1 },
   badgeEmoji: { fontSize: 48 },
   badgeName: { fontSize: 17, fontWeight: '700', color: '#1A1A1A' },
-  badgeDesc: { fontSize: 13, color: '#888', marginTop: 2 },
+  badgeDesc: { fontSize: 13, color: '#757575', marginTop: 2 },
   modalButton: {
     backgroundColor: '#4CAF50',
     borderRadius: 20,
