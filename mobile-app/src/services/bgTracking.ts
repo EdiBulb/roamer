@@ -3,6 +3,9 @@ import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import { Area, Coordinate } from '../types';
 import { loadAreaFromDisk } from './areaStorage';
+import { XY, haversineM, makeProjector } from '../utils/geo';
+import { CoverageMap, LiveSegment, applyFix, prepareLiveSegments } from './matching';
+import { judgeFix, thinTrace } from './gpsFilter';
 
 export const LOCATION_TASK = 'roamer-location-task';
 
@@ -10,110 +13,101 @@ export const LOCATION_TASK = 'roamer-location-task';
 // Both contexts live in separate JS environments when backgrounded,
 // so AsyncStorage is the only safe cross-context communication channel.
 const K = {
-  areaId:     '@roamer/bg_area_id',
-  zoneHits:   '@roamer/bg_zone_hits',
-  coloredIds: '@roamer/bg_colored_ids',
-  gpsTrace:   '@roamer/bg_gps_trace',
-  coveredM:   '@roamer/bg_covered_m',
-  startTime:  '@roamer/bg_start_time',
-  pausedMs:   '@roamer/bg_paused_ms',
-  pauseStart: '@roamer/bg_pause_start',
-  lastCoord:  '@roamer/bg_last_coord',
-  isPaused:   '@roamer/bg_is_paused',
+  areaId:       '@roamer/bg_area_id',
+  coverage:     '@roamer/bg_coverage',
+  coloredIds:   '@roamer/bg_colored_ids',
+  gpsTrace:     '@roamer/bg_gps_trace',
+  coveredM:     '@roamer/bg_covered_m',
+  startTime:    '@roamer/bg_start_time',
+  pausedMs:     '@roamer/bg_paused_ms',
+  pauseStart:   '@roamer/bg_pause_start',
+  lastCoord:    '@roamer/bg_last_coord',
+  lastTime:     '@roamer/bg_last_time',
+  speedRejects: '@roamer/bg_speed_rejects',
+  isPaused:     '@roamer/bg_is_paused',
 };
-
-// Duplicated here so the background task context is self-contained
-// (it can't import from RunScreen since that's a React component module)
-function haversineKm(a: Coordinate, b: Coordinate): number {
-  const R = 6371;
-  const dLat = ((b.latitude - a.latitude) * Math.PI) / 180;
-  const dLon = ((b.longitude - a.longitude) * Math.PI) / 180;
-  const x =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos((a.latitude * Math.PI) / 180) *
-    Math.cos((b.latitude * Math.PI) / 180) *
-    Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.asin(Math.sqrt(x));
-}
-
-// Zone hit state per segment: f = front half touched, b = back half touched.
-// Both must be true before a segment is colored.
-type ZoneHit = { f: boolean; b: boolean };
+// Written by earlier versions; removed along with the rest when a run's state is cleared.
+const LEGACY_KEYS = ['@roamer/bg_zone_hits'];
 
 // The area being run in, loaded from its file once per run instead of being copied
-// into AsyncStorage and re-parsed on every GPS update.
+// into AsyncStorage and re-parsed on every GPS update. Its streets are pre-sampled for
+// matching the first time a fix arrives.
 let runArea: Area | null = null;
+let liveSegments: LiveSegment[] | null = null;
+let project: ((c: Coordinate) => XY) | null = null;
 
-async function getRunArea(areaId: string | null): Promise<Area | null> {
-  if (!areaId) return null;
-  if (runArea?.id !== areaId) runArea = await loadAreaFromDisk(areaId);
-  return runArea;
+async function loadRunArea(areaId: string | null): Promise<void> {
+  if (!areaId) {
+    runArea = null;
+    liveSegments = null;
+    project = null;
+    return;
+  }
+  if (runArea?.id !== areaId) {
+    runArea = await loadAreaFromDisk(areaId);
+    liveSegments = null;
+  }
+  if (runArea && !liveSegments) {
+    project = makeProjector(runArea.center.latitude);
+    liveSegments = prepareLiveSegments(runArea.segments, project);
+  }
 }
 
-export async function processLocationUpdate(coord: Coordinate): Promise<void> {
+export interface FixMeta {
+  accuracy?: number | null; // the phone's own error estimate, in metres
+  timestamp?: number;       // when the fix was taken (ms since epoch)
+}
+
+export async function processLocationUpdate(coord: Coordinate, meta: FixMeta = {}): Promise<void> {
   const results = await AsyncStorage.multiGet([
-    K.areaId, K.zoneHits, K.coloredIds, K.gpsTrace,
-    K.coveredM, K.lastCoord, K.isPaused,
+    K.areaId, K.coverage, K.coloredIds, K.gpsTrace, K.coveredM,
+    K.lastCoord, K.lastTime, K.speedRejects, K.isPaused, K.startTime,
   ]);
   const get = (key: string) => results.find(([k]) => k === key)?.[1] ?? null;
 
+  // A fix can still arrive just after the run was finished and its state cleared.
+  if (!get(K.startTime)) return;
   if (get(K.isPaused) === 'true') return;
 
-  const area = await getRunArea(get(K.areaId));
-  const zoneHits: Record<string, ZoneHit> = get(K.zoneHits) ? JSON.parse(get(K.zoneHits)!) : {};
-  const coloredSet = new Set<string>(get(K.coloredIds) ? JSON.parse(get(K.coloredIds)!) : []);
+  const lastCoord: Coordinate | null = get(K.lastCoord) ? JSON.parse(get(K.lastCoord)!) : null;
+  const lastTime = Number(get(K.lastTime)) || 0;
+  const speedRejects = Number(get(K.speedRejects)) || 0;
+  const timeMs = meta.timestamp ?? Date.now();
+
+  const decision = judgeFix(
+    lastCoord ? { coord: lastCoord, timeMs: lastTime } : null,
+    { coord, timeMs, accuracyM: meta.accuracy },
+    speedRejects,
+  );
+  if (decision === 'reject-accuracy') return;
+  if (decision === 'reject-speed') {
+    await AsyncStorage.setItem(K.speedRejects, String(speedRejects + 1));
+    return;
+  }
+  // 'restart' continues from the new position without joining it to the old one.
+  const previous = decision === 'accept' ? lastCoord : null;
+
+  const coverage: CoverageMap = get(K.coverage) ? JSON.parse(get(K.coverage)!) : {};
+  const painted = new Set<string>(get(K.coloredIds) ? JSON.parse(get(K.coloredIds)!) : []);
   const gpsTrace: Coordinate[] = get(K.gpsTrace) ? JSON.parse(get(K.gpsTrace)!) : [];
   let coveredM = get(K.coveredM) ? parseFloat(get(K.coveredM)!) : 0;
-  const lastCoord: Coordinate | null = get(K.lastCoord) ? JSON.parse(get(K.lastCoord)!) : null;
 
-  if (area?.segments.length) {
-    const THRESHOLD_KM = 0.010;
-    for (const seg of area.segments) {
-      if (coloredSet.has(seg.id)) continue;
-
-      const coords = seg.coordinates;
-
-      // Segments with ≤ 2 coords are too short to split meaningfully —
-      // a single proximity hit is enough to color them.
-      if (coords.length <= 2) {
-        for (const c of coords) {
-          if (haversineKm(coord, c) <= THRESHOLD_KM) { coloredSet.add(seg.id); break; }
-        }
-        continue;
-      }
-
-      // Split into front half and back half by coordinate index.
-      // Require at least one GPS hit in each half before coloring.
-      const mid = Math.floor(coords.length / 2);
-      const zones = zoneHits[seg.id] ?? { f: false, b: false };
-
-      if (!zones.f) {
-        for (let i = 0; i < mid; i++) {
-          if (haversineKm(coord, coords[i]) <= THRESHOLD_KM) { zones.f = true; break; }
-        }
-      }
-      if (!zones.b) {
-        for (let i = mid; i < coords.length; i++) {
-          if (haversineKm(coord, coords[i]) <= THRESHOLD_KM) { zones.b = true; break; }
-        }
-      }
-
-      zoneHits[seg.id] = zones;
-      if (zones.f && zones.b) coloredSet.add(seg.id);
-    }
+  await loadRunArea(get(K.areaId) || null);
+  if (liveSegments && project) {
+    applyFix(liveSegments, coverage, painted, project(coord), previous ? project(previous) : null);
   }
 
-  if (lastCoord) coveredM += haversineKm(lastCoord, coord) * 1000;
-
+  if (previous) coveredM += haversineM(previous, coord);
   gpsTrace.push(coord);
-  if (gpsTrace.length > 2000) gpsTrace.splice(0, gpsTrace.length - 2000);
 
   await AsyncStorage.multiSet([
-    [K.zoneHits,   JSON.stringify(zoneHits)],
-    [K.coloredIds, JSON.stringify([...coloredSet])],
-    [K.gpsTrace,   JSON.stringify(gpsTrace)],
-    [K.coveredM,   String(coveredM)],
-    [K.lastCoord,  JSON.stringify(coord)],
+    [K.coverage,     JSON.stringify(coverage)],
+    [K.coloredIds,   JSON.stringify([...painted])],
+    [K.gpsTrace,     JSON.stringify(thinTrace(gpsTrace))],
+    [K.coveredM,     String(coveredM)],
+    [K.lastCoord,    JSON.stringify(coord)],
+    [K.lastTime,     String(timeMs)],
+    [K.speedRejects, '0'],
   ]);
 }
 
@@ -124,10 +118,10 @@ TaskManager.defineTask(LOCATION_TASK, async ({ data, error }: TaskManager.TaskMa
   if (error) { console.error('[BG] location task error:', error.message); return; }
   const { locations } = data as { locations: Location.LocationObject[] };
   for (const loc of locations) {
-    await processLocationUpdate({
-      latitude: loc.coords.latitude,
-      longitude: loc.coords.longitude,
-    });
+    await processLocationUpdate(
+      { latitude: loc.coords.latitude, longitude: loc.coords.longitude },
+      { accuracy: loc.coords.accuracy, timestamp: loc.timestamp },
+    );
   }
 });
 
@@ -139,16 +133,20 @@ TaskManager.defineTask(LOCATION_TASK, async ({ data, error }: TaskManager.TaskMa
 // there are just no segments to color.
 export async function startBackgroundTracking(area: Area | null, firstCoord: Coordinate): Promise<boolean> {
   runArea = area;
+  liveSegments = null;
+  const now = Date.now();
   await AsyncStorage.multiSet([
-    [K.areaId,     area?.id ?? ''],
-    [K.zoneHits,   '{}'],
-    [K.coloredIds, '[]'],
-    [K.gpsTrace,   JSON.stringify([firstCoord])],
-    [K.coveredM,   '0'],
-    [K.startTime,  String(Date.now())],
-    [K.pausedMs,   '0'],
-    [K.lastCoord,  JSON.stringify(firstCoord)],
-    [K.isPaused,   'false'],
+    [K.areaId,       area?.id ?? ''],
+    [K.coverage,     '{}'],
+    [K.coloredIds,   '[]'],
+    [K.gpsTrace,     JSON.stringify([firstCoord])],
+    [K.coveredM,     '0'],
+    [K.startTime,    String(now)],
+    [K.pausedMs,     '0'],
+    [K.lastCoord,    JSON.stringify(firstCoord)],
+    [K.lastTime,     String(now)],
+    [K.speedRejects, '0'],
+    [K.isPaused,     'false'],
   ]);
 
   try {
@@ -208,31 +206,64 @@ export interface BgState {
   gpsTrace: Coordinate[];
   coveredKm: number;
   elapsedSeconds: number;
+  isPaused: boolean;
 }
 
-export async function readBgState(): Promise<BgState> {
+// `untilLastFix` measures the run's time up to its last recorded position instead of up to
+// now — used when the tracker stopped on its own some unknown time ago.
+export async function readBgState(options: { untilLastFix?: boolean } = {}): Promise<BgState> {
   const results = await AsyncStorage.multiGet([
-    K.coloredIds, K.gpsTrace, K.coveredM, K.startTime, K.pausedMs, K.isPaused, K.pauseStart,
+    K.coloredIds, K.gpsTrace, K.coveredM, K.startTime, K.pausedMs, K.isPaused, K.pauseStart, K.lastTime,
   ]);
   const get = (key: string) => results.find(([k]) => k === key)?.[1] ?? null;
 
   const coloredIds = new Set<string>(get(K.coloredIds) ? JSON.parse(get(K.coloredIds)!) : []);
   const gpsTrace: Coordinate[] = get(K.gpsTrace) ? JSON.parse(get(K.gpsTrace)!) : [];
   const coveredKm = get(K.coveredM) ? parseFloat(get(K.coveredM)!) / 1000 : 0;
-  const startTime = get(K.startTime) ? parseInt(get(K.startTime)!) : Date.now();
+  const isPaused = get(K.isPaused) === 'true';
+  const now = Date.now();
+  const startTime = get(K.startTime) ? parseInt(get(K.startTime)!) : now;
+  const lastTime = get(K.lastTime) ? parseInt(get(K.lastTime)!) : now;
+  const end = options.untilLastFix ? Math.max(startTime, lastTime) : now;
   let pausedMs = get(K.pausedMs) ? parseInt(get(K.pausedMs)!) : 0;
   // pausedMs only includes completed pauses. If a pause is still in progress (e.g. the
   // user finishes the run while paused), exclude it too.
-  if (get(K.isPaused) === 'true' && get(K.pauseStart)) {
-    pausedMs += Math.max(0, Date.now() - parseInt(get(K.pauseStart)!));
+  if (isPaused && get(K.pauseStart)) {
+    pausedMs += Math.max(0, end - parseInt(get(K.pauseStart)!));
   }
-  const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startTime - pausedMs) / 1000));
+  const elapsedSeconds = Math.max(0, Math.floor((end - startTime - pausedMs) / 1000));
 
-  return { coloredIds, gpsTrace, coveredKm, elapsedSeconds };
+  return { coloredIds, gpsTrace, coveredKm, elapsedSeconds, isPaused };
 }
 
 export async function clearBgState(): Promise<void> {
-  await AsyncStorage.multiRemove(Object.values(K));
+  await AsyncStorage.multiRemove([...Object.values(K), ...LEGACY_KEYS]);
+}
+
+// ── Run interrupted by the app being closed ───────────────────────────────────
+// Android can close the app's screen while a run is in progress (memory pressure, the user
+// swiping it away). The run's state is still in storage; this tells the UI what to do with it.
+
+export interface UnfinishedRun {
+  areaId: string | null;
+  isPaused: boolean;
+  // true: the OS is still delivering locations — carry on as if nothing happened.
+  // false: tracking died too — the run can only be wrapped up with what was recorded.
+  trackingAlive: boolean;
+}
+
+export async function getUnfinishedRun(): Promise<UnfinishedRun | null> {
+  const results = await AsyncStorage.multiGet([K.startTime, K.isPaused, K.areaId]);
+  const get = (key: string) => results.find(([k]) => k === key)?.[1] ?? null;
+  if (!get(K.startTime)) return null;
+
+  let trackingAlive = false;
+  try {
+    trackingAlive = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK);
+  } catch {
+    trackingAlive = false;
+  }
+  return { areaId: get(K.areaId) || null, isPaused: get(K.isPaused) === 'true', trackingAlive };
 }
 
 // ── Finished-but-unsaved run ──────────────────────────────────────────────────
