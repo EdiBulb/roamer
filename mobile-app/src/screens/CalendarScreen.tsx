@@ -1,32 +1,46 @@
 import { useCallback, useState } from 'react';
 import { Image, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Calendar } from 'react-native-calendars';
+import { Calendar, DateData } from 'react-native-calendars';
 import { useFocusEffect } from '@react-navigation/native';
 import { useRunHistory } from '../hooks/useRunHistory';
-import { getTotalColoredSegmentCount } from '../services/areaStorage';
-import { BADGES } from '../services/badges';
+import { loadAreas, recalculateAreaColoredSegments } from '../services/areaStorage';
+import { BADGES, badgeDescription, getNextBadge, totalPaintedKm } from '../services/badges';
 import { SettingsModal } from '../components/SettingsModal';
+import { RunDetailModal } from '../components/RunDetailModal';
 import { useSettings } from '../hooks/useSettings';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { distanceUnit, formatDistance, formatTotalTime } from '../utils/format';
-import { currentStreak } from '../utils/stats';
+import { distanceUnit, formatDistance, formatDuration, formatStreetLength, formatTotalTime } from '../utils/format';
+import { currentStreak, localDateKey, weeklyStreak } from '../utils/stats';
+import { Area, RunRecord } from '../types';
 
 const STAMP_IMG = require('../../assets/icons/icon-stamp.png');
 
-function StampDay({ date, state, marking }: {
-  date?: { dateString: string; day: number; month: number; year: number };
+// The calendar hands its own press handler to a custom day cell; the cell has to call it,
+// or tapping a day does nothing.
+function StampDay({ date, state, marking, onPress }: {
+  date?: DateData;
   state?: string;
-  marking?: { marked?: boolean };
+  marking?: { marked?: boolean; selected?: boolean };
+  onPress?: (date?: DateData) => void;
 }) {
   const isRanDay = marking?.marked;
+  const isPicked = marking?.selected;
   const isToday = state === 'today';
   const isDisabled = state === 'disabled';
 
   return (
-    <View style={stampStyles.cell}>
+    <TouchableOpacity
+      style={stampStyles.cell}
+      onPress={() => onPress?.(date)}
+      activeOpacity={0.6}
+      hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+      accessibilityLabel={date ? `${date.dateString}${isRanDay ? ', has a run' : ''}` : undefined}
+      testID={date ? `calendar-day-${date.dateString}` : undefined}
+    >
       {isRanDay && (
         <Image source={STAMP_IMG} style={stampStyles.stamp} />
       )}
+      {isPicked && <View style={stampStyles.pickedRing} />}
       <Text style={[
         stampStyles.dayText,
         isRanDay && stampStyles.dayTextStamped,
@@ -35,7 +49,7 @@ function StampDay({ date, state, marking }: {
       ]}>
         {date?.day}
       </Text>
-    </View>
+    </TouchableOpacity>
   );
 }
 
@@ -51,6 +65,16 @@ const stampStyles = StyleSheet.create({
     top: -9,
     left: -12,
     opacity: 0.88,
+  },
+  pickedRing: {
+    position: 'absolute',
+    top: -2,
+    left: -2,
+    right: -2,
+    bottom: -2,
+    borderRadius: 20,
+    borderWidth: 2,
+    borderColor: '#1A1A1A',
   },
   dayText: {
     position: 'absolute',
@@ -78,25 +102,63 @@ const stampStyles = StyleSheet.create({
 });
 
 export function CalendarScreen() {
-  const { history, refresh } = useRunHistory();
   const { settings, update: updateSettings } = useSettings();
+  const { history, refresh, removeRecord, renameRecord } = useRunHistory();
   const [badgeModalVisible, setBadgeModalVisible] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [totalStreets, setTotalStreets] = useState(0);
+  const [areas, setAreas] = useState<Area[]>([]);
+  // The day tapped on the calendar ("2026-11-29"), whose runs are listed under it.
+  const [pickedDay, setPickedDay] = useState<string | null>(null);
+  const [detailRecord, setDetailRecord] = useState<RunRecord | null>(null);
   const insets = useSafeAreaInsets();
   const units = settings.units;
 
   useFocusEffect(useCallback(() => {
     refresh();
-    getTotalColoredSegmentCount().then(setTotalStreets);
+    loadAreas().then(setAreas);
   }, [refresh]));
 
-  const markedDates = history.reduce<Record<string, { marked: boolean; dotColor: string; selected?: boolean; selectedColor?: string }>>((acc, record) => {
-    const d = new Date(record.date);
-    const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    acc[dateStr] = { marked: true, dotColor: '#4CAF50', selected: true, selectedColor: '#E8F5E9' };
+  // Badges go by the total length of street painted by the saved runs.
+  const paintedKm = totalPaintedKm(history);
+  const nextBadge = getNextBadge(paintedKm);
+
+  const markedDates = history.reduce<Record<string, { marked?: boolean; selected?: boolean }>>((acc, record) => {
+    acc[localDateKey(new Date(record.date))] = { marked: true };
     return acc;
   }, {});
+  if (pickedDay) markedDates[pickedDay] = { ...markedDates[pickedDay], selected: true };
+
+  const pickedRuns = pickedDay
+    ? history
+        .filter((r) => localDateKey(new Date(r.date)) === pickedDay)
+        .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+    : [];
+  const pickedDayLabel = pickedDay
+    ? (() => {
+        const [y, m, d] = pickedDay.split('-').map(Number);
+        return new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+      })()
+    : '';
+
+  function handleMemoSaved(id: string, memo: string) {
+    refresh();
+    if (detailRecord?.id === id) setDetailRecord({ ...detailRecord, memo });
+  }
+
+  async function handleRename(id: string, name: string) {
+    await renameRecord(id, name);
+    refresh();
+    if (detailRecord?.id === id) setDetailRecord({ ...detailRecord, name });
+  }
+
+  // Same as deleting from Discoveries: the area is worked out again from the runs that are left.
+  async function handleDelete(id: string) {
+    const record = history.find((r) => r.id === id);
+    await removeRecord(id);
+    if (record?.areaId) await recalculateAreaColoredSegments(record.areaId);
+    refresh();
+    loadAreas().then(setAreas);
+  }
 
   // This month stats
   const now = new Date();
@@ -119,7 +181,10 @@ export function CalendarScreen() {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   })).size;
 
-  const currentStreakDays = currentStreak(history.map((r) => new Date(r.date)));
+  const runDates = history.map((r) => new Date(r.date));
+  const currentStreakDays = currentStreak(runDates);
+  // Most runners do not run every day; weeks in a row is the streak that survives a rest day.
+  const currentStreakWeeks = weeklyStreak(runDates);
 
   const monthName = now.toLocaleDateString('en-US', { month: 'long' });
 
@@ -132,7 +197,7 @@ export function CalendarScreen() {
             <Text style={styles.gearBtnText}>⚙️</Text>
           </TouchableOpacity>
         </View>
-        <Text style={styles.subtitle}>Your running habit</Text>
+        <Text style={styles.subtitle}>Your progress: streaks, totals and badges</Text>
       </View>
 
       {/* This month stats */}
@@ -156,11 +221,21 @@ export function CalendarScreen() {
         </View>
       </View>
 
-      {/* Current streak */}
-      {currentStreakDays > 0 && (
-        <View style={styles.streakBadge}>
-          <Text style={styles.streakLabel}>CURRENT STREAK</Text>
-          <Text style={styles.streakText}>🔥 {currentStreakDays} day{currentStreakDays !== 1 ? 's' : ''}</Text>
+      {/* Current streaks: days in a row, and weeks in a row */}
+      {(currentStreakDays > 0 || currentStreakWeeks > 0) && (
+        <View style={styles.streakRow}>
+          {currentStreakDays > 0 && (
+            <View style={styles.streakBadge} testID="streak-days">
+              <Text style={styles.streakLabel}>CURRENT STREAK</Text>
+              <Text style={styles.streakText}>🔥 {currentStreakDays} day{currentStreakDays !== 1 ? 's' : ''}</Text>
+            </View>
+          )}
+          {currentStreakWeeks > 0 && (
+            <View style={styles.streakBadge} testID="streak-weeks">
+              <Text style={styles.streakLabel}>WEEKS IN A ROW</Text>
+              <Text style={styles.streakText}>📅 {currentStreakWeeks} week{currentStreakWeeks !== 1 ? 's' : ''}</Text>
+            </View>
+          )}
         </View>
       )}
 
@@ -168,6 +243,7 @@ export function CalendarScreen() {
       <Calendar
         markedDates={markedDates}
         dayComponent={StampDay}
+        onDayPress={(day) => setPickedDay((current) => (current === day.dateString ? null : day.dateString))}
         firstDay={1}
         theme={{
           arrowColor: '#4CAF50',
@@ -178,6 +254,39 @@ export function CalendarScreen() {
         }}
         style={styles.calendar}
       />
+      {!pickedDay && history.length > 0 && (
+        <Text style={styles.calendarHint}>Tap a day to see its runs</Text>
+      )}
+
+      {/* The runs of the day that was tapped */}
+      {pickedDay && (
+        <View style={styles.section} testID="day-runs">
+          <Text style={styles.sectionTitle}>{pickedDayLabel}</Text>
+          {pickedRuns.length === 0 ? (
+            <Text style={styles.dayEmpty}>No runs on this day.</Text>
+          ) : (
+            pickedRuns.map((run) => (
+              <TouchableOpacity
+                key={run.id}
+                style={styles.dayRun}
+                onPress={() => setDetailRecord(run)}
+                activeOpacity={0.7}
+                testID="day-run-row"
+              >
+                <View style={styles.dayRunText}>
+                  <Text style={styles.dayRunName} numberOfLines={1}>{run.name}</Text>
+                  <Text style={styles.dayRunMeta}>
+                    {new Date(run.date).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
+                    {' · '}{formatDistance(run.distanceKm, units)} {distanceUnit(units)}
+                    {' · '}{formatDuration(run.elapsedSeconds)}
+                  </Text>
+                </View>
+                <Text style={styles.dayRunChevron}>›</Text>
+              </TouchableOpacity>
+            ))
+          )}
+        </View>
+      )}
 
       {/* All time stats */}
       <View style={styles.section}>
@@ -216,20 +325,35 @@ export function CalendarScreen() {
         onClose={() => setShowSettings(false)}
       />
 
+      {detailRecord && (
+        <RunDetailModal
+          record={detailRecord}
+          units={units}
+          area={areas.find((a) => a.id === detailRecord.areaId) ?? null}
+          onClose={() => setDetailRecord(null)}
+          onMemoSaved={handleMemoSaved}
+          onRename={handleRename}
+          onDelete={handleDelete}
+        />
+      )}
+
       {/* Badge modal */}
       <Modal visible={badgeModalVisible} transparent animationType="fade" onRequestClose={() => setBadgeModalVisible(false)}>
         <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setBadgeModalVisible(false)}>
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>My Badges</Text>
-            <Text style={styles.modalStreets}>{totalStreets} street{totalStreets !== 1 ? 's' : ''} explored</Text>
+            <Text style={styles.modalStreets} testID="badges-total">
+              {formatStreetLength(paintedKm * 1000, units)} of street painted
+              {nextBadge ? ` · ${formatStreetLength((nextBadge.requiredKm - paintedKm) * 1000, units)} to go for ${nextBadge.name}` : ''}
+            </Text>
             {BADGES.map((badge) => {
-              const earned = totalStreets >= badge.requiredStreets;
+              const earned = paintedKm >= badge.requiredKm;
               return (
                 <View key={badge.id} style={[styles.badgeRow, !earned && styles.badgeRowLocked]}>
                   <Text style={[styles.badgeEmoji, !earned && styles.badgeEmojiLocked]}>{badge.emoji}</Text>
                   <View style={styles.badgeInfo}>
                     <Text style={[styles.badgeName, !earned && styles.badgeNameLocked]}>{badge.name}</Text>
-                    <Text style={styles.badgeDesc}>{badge.description}</Text>
+                    <Text style={styles.badgeDesc}>{badgeDescription(badge, units)}</Text>
                   </View>
                   {earned && <Text style={styles.checkmark}>✓</Text>}
                 </View>
@@ -300,19 +424,37 @@ const styles = StyleSheet.create({
   statDivider: { width: 1, height: 40, backgroundColor: '#E0E0E0' },
   statValue: { fontSize: 24, fontWeight: '700', color: '#1A1A1A' },
   statLabel: { fontSize: 12, color: '#888', letterSpacing: 0.5 },
-  streakBadge: {
-    alignItems: 'center',
-    alignSelf: 'center',
+  streakRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    gap: 12,
     marginTop: 12,
     marginBottom: 4,
+    paddingHorizontal: 16,
+  },
+  streakBadge: {
+    alignItems: 'center',
     backgroundColor: '#FFF3E0',
     borderRadius: 20,
     paddingVertical: 12,
-    paddingHorizontal: 28,
+    paddingHorizontal: 22,
     borderWidth: 1,
     borderColor: '#FFB74D',
     gap: 4,
   },
+  calendarHint: { fontSize: 12, color: '#757575', textAlign: 'center', marginTop: 8 },
+  dayEmpty: { fontSize: 14, color: '#757575' },
+  dayRun: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#F0F0F0',
+  },
+  dayRunText: { flex: 1, gap: 2 },
+  dayRunName: { fontSize: 15, fontWeight: '700', color: '#1A1A1A' },
+  dayRunMeta: { fontSize: 13, color: '#757575' },
+  dayRunChevron: { fontSize: 22, color: '#9E9E9E', paddingLeft: 12 },
   streakText: { fontSize: 22, fontWeight: '800', color: '#E65100' },
   streakLabel: { fontSize: 11, fontWeight: '700', color: '#BF360C', letterSpacing: 1 },
   badgeButton: {

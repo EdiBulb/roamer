@@ -65,9 +65,12 @@ export function HomeScreen() {
     <View style={styles.container}>
       <View style={[styles.header, { paddingTop: insets.top + 24 }]}>
         <Text style={styles.title}>Discoveries</Text>
-        {history.length > 0 && (
-          <Text style={styles.subtitle}>{filteredHistory.length} run{filteredHistory.length !== 1 ? 's' : ''} recorded</Text>
-        )}
+        {/* Always says what this tab is, also before the first run. */}
+        <Text style={styles.subtitle} testID="discoveries-subtitle">
+          {history.length > 0
+            ? `${filteredHistory.length} run${filteredHistory.length !== 1 ? 's' : ''} recorded`
+            : 'Your runs'}
+        </Text>
       </View>
 
       {areasWithRuns.length > 0 && (
@@ -135,7 +138,7 @@ export function HomeScreen() {
         <RunDetailModal
           record={detailRecord}
           units={settings.units}
-          areaName={areas.find(a => a.id === detailRecord?.areaId)?.name}
+          area={areas.find(a => a.id === detailRecord?.areaId) ?? null}
           onClose={() => setDetailRecord(null)}
           onMemoSaved={handleMemoSaved}
           onRename={handleRename}

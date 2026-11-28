@@ -110,3 +110,30 @@ export function currentStreak(runDates: Date[], today: Date = new Date()): numbe
   }
   return streak;
 }
+
+// Monday of the week a date falls in, at midnight local time (weeks run Monday–Sunday, as on
+// the Trail calendar).
+function startOfWeek(date: Date): Date {
+  const monday = new Date(date);
+  monday.setHours(0, 0, 0, 0);
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+  return monday;
+}
+
+// Consecutive weeks with at least one run, ending this week — or last week, so the streak is
+// not shown as broken before the runner has had a chance to run this week. Most runners do
+// not run every day, so this is the streak that reflects a kept-up habit.
+export function weeklyStreak(runDates: Date[], today: Date = new Date()): number {
+  const weeks = new Set(runDates.map((d) => localDateKey(startOfWeek(d))));
+  const cursor = startOfWeek(today);
+  if (!weeks.has(localDateKey(cursor))) {
+    cursor.setDate(cursor.getDate() - 7);
+    if (!weeks.has(localDateKey(cursor))) return 0;
+  }
+  let streak = 0;
+  while (weeks.has(localDateKey(cursor))) {
+    streak++;
+    cursor.setDate(cursor.getDate() - 7);
+  }
+  return streak;
+}

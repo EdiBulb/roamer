@@ -22,13 +22,17 @@ interface Props {
   coveredKm: number;
   units: Units;
   earnedBadge?: Badge | null;
+  // Set when the card is for a run from the history rather than the one just finished:
+  // when it was run, and how much street it added (as saved with the run). `area` is then the
+  // area as it is now, which already includes this run.
+  pastRun?: { date: string; paintedM: number };
 }
 
 const CARD_W = 300;
 const CARD_H = Math.round(CARD_W * 16 / 9); // 533
 const MAP_H = Math.round(CARD_H * 0.55);    // 293
 
-export function ShareCardModal({ visible, onClose, area, todayColoredIds, runCoverage, coveredKm, units, earnedBadge }: Props) {
+export function ShareCardModal({ visible, onClose, area, todayColoredIds, runCoverage, coveredKm, units, earnedBadge, pastRun }: Props) {
   const cardRef = useRef<View>(null);
   const [busy, setBusy] = useState(false);
   const insets = useSafeAreaInsets();
@@ -36,23 +40,29 @@ export function ShareCardModal({ visible, onClose, area, todayColoredIds, runCov
   const todayIdSet = useMemo(() => new Set(todayColoredIds), [todayColoredIds]);
   const existingSet = useMemo(() => new Set(area.coloredSegmentIds), [area]);
 
-  // `area` is the area as it was before this run; what the run added comes in separately.
+  // For the run just finished, `area` is the area as it was before the run and what the run
+  // added comes in separately. For a run from the history the area already includes it.
   const before = useMemo(() => areaProgress(area), [area]);
-  const after = useMemo(() => areaProgress(area, runCoverage), [area, runCoverage]);
+  const after = useMemo(() => (pastRun ? before : areaProgress(area, runCoverage)), [area, runCoverage, pastRun, before]);
   const totalExplored = useMemo(
     () => new Set([...area.coloredSegmentIds, ...todayColoredIds]).size,
     [area, todayColoredIds],
   );
   const pct = Math.floor(after.fraction * 100 + 1e-9);
-  const existingPct = Math.floor(before.fraction * 100 + 1e-9);
+  const newM = pastRun ? Math.max(0, pastRun.paintedM) : Math.max(0, after.paintedM - before.paintedM);
+  // The bar is split into what was there before this run and what the run added.
+  const existingPct = pastRun
+    ? Math.max(0, Math.floor(((after.paintedM - newM) / Math.max(after.totalM, 1)) * 100 + 1e-9))
+    : Math.floor(before.fraction * 100 + 1e-9);
   const todayPct = Math.max(pct - existingPct, 0);
-  const newM = Math.max(0, after.paintedM - before.paintedM);
+  // "today" on the card of the run just finished, "this run" on one from the history.
+  const when = pastRun ? 'this run' : 'today';
 
   const mapUrl = useMemo(
     () => buildShareMapUrl(area.segments, existingSet, todayIdSet, { token: MAPBOX_TOKEN }),
     [area, existingSet, todayIdSet],
   );
-  const dateStr = new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+  const dateStr = (pastRun ? new Date(pastRun.date) : new Date()).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
 
   async function doCapture(): Promise<string | null> {
     try {
@@ -134,7 +144,7 @@ export function ShareCardModal({ visible, onClose, area, todayColoredIds, runCov
                 </View>
                 <View style={styles.legendItem}>
                   <View style={[styles.legendLine, { backgroundColor: COLOR_NEW }]} />
-                  <Text style={styles.legendText}>TODAY</Text>
+                  <Text style={styles.legendText}>{when.toUpperCase()}</Text>
                 </View>
               </View>
             </View>
@@ -147,13 +157,13 @@ export function ShareCardModal({ visible, onClose, area, todayColoredIds, runCov
 
                 <View style={styles.progressRow}>
                   <Text style={styles.progressLabel}>{formatPercent(after.fraction)} of area · {totalExplored} street{totalExplored !== 1 ? 's' : ''} completed</Text>
-                  {newM >= 1 && <Text style={styles.newTodayLabel}>+{formatStreetLength(newM, units)} today</Text>}
+                  {newM >= 1 && <Text style={styles.newTodayLabel}>+{formatStreetLength(newM, units)} {when}</Text>}
                 </View>
                 <View style={styles.progressBar}>
                   <View style={{ width: `${existingPct}%`, height: 3, backgroundColor: '#4CAF50' }} />
                   {todayPct > 0 && <View style={{ width: `${todayPct}%`, height: 3, backgroundColor: COLOR_NEW }} />}
                 </View>
-                <Text style={styles.dateText}>{formatDistance(coveredKm, units, 1)} {distanceUnit(units)} today · {dateStr}</Text>
+                <Text style={styles.dateText}>{formatDistance(coveredKm, units, 1)} {distanceUnit(units)} {when} · {dateStr}</Text>
               </View>
 
               <View style={styles.footer}>
@@ -175,7 +185,7 @@ export function ShareCardModal({ visible, onClose, area, todayColoredIds, runCov
           <TouchableOpacity style={styles.saveBtn} onPress={handleSave} disabled={busy} activeOpacity={0.8} testID="share-save-button">
             <Text style={styles.saveBtnText}>💾  Save</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.shareBtn} onPress={handleShare} disabled={busy} activeOpacity={0.8}>
+          <TouchableOpacity style={styles.shareBtn} onPress={handleShare} disabled={busy} activeOpacity={0.8} testID="share-share-button">
             <Text style={styles.shareBtnText}>Share  →</Text>
           </TouchableOpacity>
         </View>
@@ -210,28 +220,31 @@ const styles = StyleSheet.create({
   },
   legend: { position: 'absolute', top: 12, left: 12, flexDirection: 'row', gap: 10 },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  legendLine: { width: 10, height: 2, borderRadius: 1 },
-  legendText: { fontSize: 8, fontWeight: '500', letterSpacing: 0.8, color: 'rgba(255,255,255,0.44)' },
+  legendLine: { width: 12, height: 3, borderRadius: 1.5 },
+  // Nothing on the card is smaller than about 11 px: at 8–9 px the labels were hard to read
+  // on a phone and close to illegible once the image was shared and scaled down.
+  legendText: { fontSize: 10.5, fontWeight: '600', letterSpacing: 0.6, color: 'rgba(255,255,255,0.6)' },
   body: { flex: 1, padding: 16, paddingTop: 10, justifyContent: 'space-between' },
-  areaLabel: { fontSize: 8.5, fontWeight: '500', letterSpacing: 2.5, color: 'rgba(255,255,255,0.38)', textTransform: 'uppercase' },
-  countText: { fontSize: 26, fontWeight: '800', letterSpacing: -0.5, color: '#fff', lineHeight: 29, marginTop: 6 },
-  progressRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 },
-  progressLabel: { fontSize: 9, color: 'rgba(255,255,255,0.52)', letterSpacing: 0.2 },
-  newTodayLabel: { fontSize: 9, color: '#4CAF50', fontWeight: '600' },
+  areaLabel: { fontSize: 11, fontWeight: '600', letterSpacing: 2, color: 'rgba(255,255,255,0.5)', textTransform: 'uppercase' },
+  countText: { fontSize: 26, fontWeight: '800', letterSpacing: -0.5, color: '#fff', lineHeight: 29, marginTop: 4 },
+  // Wraps: at a readable size the two labels do not always fit side by side.
+  progressRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', columnGap: 8, marginTop: 8 },
+  progressLabel: { fontSize: 11, color: 'rgba(255,255,255,0.6)', letterSpacing: 0.1 },
+  newTodayLabel: { fontSize: 11, color: '#4CAF50', fontWeight: '700' },
   progressBar: {
     flexDirection: 'row', height: 3,
     backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 2, overflow: 'hidden', marginTop: 5,
   },
-  dateText: { fontSize: 9.5, color: 'rgba(255,255,255,0.46)', marginTop: 8 },
+  dateText: { fontSize: 11, color: 'rgba(255,255,255,0.55)', marginTop: 7 },
   footer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   badgePill: {
     flexDirection: 'row', alignItems: 'center',
     borderWidth: 1, borderColor: 'rgba(255,107,107,0.42)', borderRadius: 999,
     paddingVertical: 4, paddingHorizontal: 9,
   },
-  badgePillText: { fontSize: 9.5, fontWeight: '600', color: COLOR_NEW },
-  earnedLabel: { fontSize: 8, color: 'rgba(255,255,255,0.34)', letterSpacing: 0.5 },
-  logoText: { fontSize: 10, fontWeight: '800', letterSpacing: 3.5, color: '#fff' },
+  badgePillText: { fontSize: 11, fontWeight: '600', color: COLOR_NEW },
+  earnedLabel: { fontSize: 10.5, color: 'rgba(255,255,255,0.5)', letterSpacing: 0.5 },
+  logoText: { fontSize: 11, fontWeight: '800', letterSpacing: 3, color: '#fff' },
   actions: { flexDirection: 'row', paddingHorizontal: 20, paddingBottom: 16, gap: 10 },
   saveBtn: { flex: 1, backgroundColor: '#fff', borderRadius: 14, paddingVertical: 14, alignItems: 'center' },
   saveBtnText: { fontSize: 15, fontWeight: '700', color: '#0a0a0b', textAlign: 'center' },

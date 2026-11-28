@@ -5,26 +5,22 @@ interface Props {
   onFinish: () => void;
 }
 
+// About 1.1 s in all. The splash is shown on every launch, so it must not stand between the
+// user and the Start button for long (it used to take 2.6 s).
+const FADE_IN_MS = 300;
+const HOLD_MS = 500;
+const FADE_OUT_MS = 300;
+export const SPLASH_DURATION_MS = FADE_IN_MS + HOLD_MS + FADE_OUT_MS;
+
 export function SplashScreen({ onFinish }: Props) {
   const opacity = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     Animated.sequence([
-      // Fade in
-      Animated.timing(opacity, {
-        toValue: 1,
-        duration: 800,
-        useNativeDriver: true,
-      }),
-      // Hold
-      Animated.delay(1200),
-      // Fade out
-      Animated.timing(opacity, {
-        toValue: 0,
-        duration: 600,
-        useNativeDriver: true,
-      }),
-    ]).start(onFinish);
+      Animated.timing(opacity, { toValue: 1, duration: FADE_IN_MS, useNativeDriver: true }),
+      Animated.delay(HOLD_MS),
+      Animated.timing(opacity, { toValue: 0, duration: FADE_OUT_MS, useNativeDriver: true }),
+    ]).start(() => onFinish());
   }, []);
 
   return (
@@ -32,7 +28,7 @@ export function SplashScreen({ onFinish }: Props) {
       <Animated.View style={[styles.content, { opacity }]}>
         <Text style={styles.logo}>Roamer</Text>
         <View style={styles.line} />
-        <Text style={styles.tagline}>someone run somewhere new.</Text>
+        <Text style={styles.tagline}>Run somewhere new.</Text>
       </Animated.View>
     </View>
   );

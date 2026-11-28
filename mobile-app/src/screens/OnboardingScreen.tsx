@@ -366,7 +366,7 @@ function buildHtml(topInset: number, bottomInset: number): string {
       <div class="illus-inner" style="background:#060e18;">
         <svg viewBox="0 0 327 460" preserveAspectRatio="xMidYMid meet" style="width:100%;height:100%">
           <!-- month label -->
-          <text x="164" y="44" text-anchor="middle" font-family="'Space Grotesk',sans-serif" font-weight="700" font-size="17" fill="#f6f9fc">July 2026</text>
+          <text x="164" y="44" text-anchor="middle" font-family="'Space Grotesk',sans-serif" font-weight="700" font-size="17" fill="#f6f9fc">June 2026</text>
           <!-- weekday labels -->
           <g font-family="'Space Grotesk',sans-serif" font-size="10" font-weight="600" fill="#3d5468" text-anchor="middle">
             <text x="26" y="68">Mo</text><text x="68" y="68">Tu</text><text x="110" y="68">We</text>
@@ -391,28 +391,28 @@ function buildHtml(topInset: number, bottomInset: number): string {
           <!-- streak badge -->
           <rect x="64" y="166" width="200" height="38" rx="14" fill="#10b981" fill-opacity=".12" stroke="#10b981" stroke-opacity=".35" stroke-width="1"/>
           <text x="164" y="181" text-anchor="middle" font-family="'Space Grotesk',sans-serif" font-size="10" font-weight="600" fill="#3d5468" letter-spacing="1">CURRENT STREAK</text>
-          <text x="164" y="197" text-anchor="middle" font-family="'Space Grotesk',sans-serif" font-size="15" font-weight="700" fill="#6ee7b7">🔥 9 days</text>
+          <text x="164" y="197" text-anchor="middle" font-family="'Space Grotesk',sans-serif" font-size="15" font-weight="700" fill="#6ee7b7">🔥 3 days</text>
           <!-- run history cards -->
           <rect x="16" y="222" width="295" height="56" rx="12" fill="#0d1d2e" stroke="rgba(255,255,255,.06)" stroke-width="1"/>
           <circle cx="40" cy="250" r="14" fill="#10b981" fill-opacity=".15"/>
           <text x="40" y="255" text-anchor="middle" font-size="14">🏃</text>
-          <text x="62" y="243" font-family="'Space Grotesk',sans-serif" font-weight="700" font-size="13" fill="#cfe0f0">Tuesday Evening Run</text>
-          <text x="62" y="260" font-family="'Manrope',sans-serif" font-size="11" fill="#3d5468">5.2 km · 38:12 · 5:09 /km</text>
-          <text x="299" y="252" text-anchor="end" font-family="'Space Grotesk',sans-serif" font-size="11" fill="#10b981" font-weight="600">Jul 13</text>
+          <text x="62" y="243" font-family="'Space Grotesk',sans-serif" font-weight="700" font-size="13" fill="#cfe0f0">Sunday Morning Run</text>
+          <text x="62" y="260" font-family="'Manrope',sans-serif" font-size="11" fill="#3d5468">5.2 km · 26:47 · 5:09 /km</text>
+          <text x="299" y="252" text-anchor="end" font-family="'Space Grotesk',sans-serif" font-size="11" fill="#10b981" font-weight="600">Jun 14</text>
 
           <rect x="16" y="290" width="295" height="56" rx="12" fill="#0d1d2e" stroke="rgba(255,255,255,.06)" stroke-width="1"/>
           <circle cx="40" cy="318" r="14" fill="#10b981" fill-opacity=".15"/>
           <text x="40" y="323" text-anchor="middle" font-size="14">🏃</text>
-          <text x="62" y="311" font-family="'Space Grotesk',sans-serif" font-weight="700" font-size="13" fill="#cfe0f0">Sunday Morning Run</text>
+          <text x="62" y="311" font-family="'Space Grotesk',sans-serif" font-weight="700" font-size="13" fill="#cfe0f0">Saturday Afternoon Run</text>
           <text x="62" y="328" font-family="'Manrope',sans-serif" font-size="11" fill="#3d5468">3.8 km · 24:05 · 6:20 /km</text>
-          <text x="299" y="320" text-anchor="end" font-family="'Space Grotesk',sans-serif" font-size="11" fill="#10b981" font-weight="600">Jul 6</text>
+          <text x="299" y="320" text-anchor="end" font-family="'Space Grotesk',sans-serif" font-size="11" fill="#10b981" font-weight="600">Jun 13</text>
 
           <rect x="16" y="358" width="295" height="56" rx="12" fill="#0d1d2e" stroke="rgba(255,255,255,.06)" stroke-width="1"/>
           <circle cx="40" cy="386" r="14" fill="#10b981" fill-opacity=".15"/>
           <text x="40" y="391" text-anchor="middle" font-size="14">🏃</text>
-          <text x="62" y="379" font-family="'Space Grotesk',sans-serif" font-weight="700" font-size="13" fill="#cfe0f0">Friday Afternoon Run</text>
+          <text x="62" y="379" font-family="'Space Grotesk',sans-serif" font-weight="700" font-size="13" fill="#cfe0f0">Friday Evening Run</text>
           <text x="62" y="396" font-family="'Manrope',sans-serif" font-size="11" fill="#3d5468">6.1 km · 41:30 · 6:48 /km</text>
-          <text x="299" y="388" text-anchor="end" font-family="'Space Grotesk',sans-serif" font-size="11" fill="#10b981" font-weight="600">Jul 4</text>
+          <text x="299" y="388" text-anchor="end" font-family="'Space Grotesk',sans-serif" font-size="11" fill="#10b981" font-weight="600">Jun 12</text>
         </svg>
       </div>
     </div>

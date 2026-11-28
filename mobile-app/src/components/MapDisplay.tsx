@@ -12,6 +12,11 @@ import { ExplorerPainterMarker } from './ExplorerPainterMarker';
 
 MapboxGL.setAccessToken(MAPBOX_TOKEN);
 
+// Area outlines: a calm dark slate for the active area, a lighter grey for the others. They
+// used to be red dashes with a pink fill, which read as a warning zone rather than "my area".
+const AREA_OUTLINE_ACTIVE = '#37474F';
+const AREA_OUTLINE_OTHER = '#90A4AE';
+
 // ── helpers ──────────────────────────────────────────────────────────────────
 
 function makeCircleGeoJSON(
@@ -355,11 +360,11 @@ export function MapDisplay({
           <MapboxGL.ShapeSource id="area-circles-other" shape={otherCirclesGeoJSON}>
             <MapboxGL.FillLayer
               id="area-circles-other-fill"
-              style={{ fillColor: COLOR_NEW, fillOpacity: 0.04 }}
+              style={{ fillColor: AREA_OUTLINE_OTHER, fillOpacity: 0.03 }}
             />
             <MapboxGL.LineLayer
               id="area-circles-other-border"
-              style={{ lineColor: COLOR_NEW, lineWidth: 1.5, lineOpacity: 0.4, lineDasharray: [4, 3] }}
+              style={{ lineColor: AREA_OUTLINE_OTHER, lineWidth: 1.5, lineOpacity: 0.8, lineDasharray: [4, 3] }}
             />
           </MapboxGL.ShapeSource>
         )}
@@ -369,14 +374,14 @@ export function MapDisplay({
           <MapboxGL.ShapeSource id="area-circle-active" shape={activeCircleGeoJSON}>
             <MapboxGL.FillLayer
               id="area-circle-active-fill"
-              style={{ fillColor: COLOR_NEW, fillOpacity: isRunning ? 0 : 0.08 }}
+              style={{ fillColor: AREA_OUTLINE_ACTIVE, fillOpacity: isRunning ? 0 : 0.04 }}
             />
             <MapboxGL.LineLayer
               id="area-circle-active-border"
               style={{
-                lineColor: COLOR_NEW,
+                lineColor: AREA_OUTLINE_ACTIVE,
                 lineWidth: isRunning ? 2 : 2.5,
-                lineOpacity: isRunning ? 0.6 : 0.9,
+                lineOpacity: isRunning ? 0.55 : 0.85,
                 lineDasharray: [4, 3],
               }}
             />

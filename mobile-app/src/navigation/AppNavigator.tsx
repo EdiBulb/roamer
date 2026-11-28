@@ -27,6 +27,9 @@ export function AppNavigator() {
 
   return (
     <Tab.Navigator
+      // The app opens on Journey (the map and Start), not on the history list — which is
+      // empty for a new user and not what a runner opens the app for.
+      initialRouteName="Run"
       screenListeners={undefined}
       screenOptions={{
         headerShown: false,

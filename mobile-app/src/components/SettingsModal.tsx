@@ -1,5 +1,6 @@
 import { Modal, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { AppSettings, Units } from '../hooks/useSettings';
+import { replayIntro } from '../utils/introReplay';
 
 const APP_VERSION: string = require('../../package.json').version;
 
@@ -67,7 +68,22 @@ export function SettingsModal({ visible, settings, onUpdate, onClose }: Props) {
               testID="voice-alerts-switch"
             />
           </View>
-          <Text style={styles.hint}>Tells you out loud when you leave or re-enter your area during a run.</Text>
+          <Text style={styles.hint}>Tells you your time and pace every kilometre (or mile), and when you leave or re-enter your area.</Text>
+
+          {/* ── Run ── */}
+          <SectionTitle label="🏃  Run" />
+
+          <View style={styles.row}>
+            <Text style={styles.rowLabel}>Auto-pause</Text>
+            <Switch
+              value={settings.autoPause}
+              onValueChange={(v) => onUpdate({ autoPause: v })}
+              trackColor={{ true: '#4CAF50' }}
+              thumbColor="#fff"
+              testID="auto-pause-switch"
+            />
+          </View>
+          <Text style={styles.hint}>Stops the clock while you stand still — waiting at traffic lights, for example — so your time and pace only count the running.</Text>
 
           {/* ── General ── */}
           <SectionTitle label="⚙️  General" />
@@ -79,6 +95,17 @@ export function SettingsModal({ visible, settings, onUpdate, onClose }: Props) {
             onChange={(v) => onUpdate({ units: v })}
             labels={['km', 'miles']}
           />
+
+          {/* The intro is shown by App.tsx on top of everything, so this sheet closes first. */}
+          <TouchableOpacity
+            style={styles.linkRow}
+            onPress={() => { onClose(); replayIntro(); }}
+            activeOpacity={0.6}
+            testID="replay-intro-button"
+          >
+            <Text style={styles.rowLabel}>See the intro again</Text>
+            <Text style={styles.linkRowChevron}>›</Text>
+          </TouchableOpacity>
 
           <Text style={styles.version}>Roamer {APP_VERSION}</Text>
 
@@ -170,6 +197,17 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#757575',
     marginTop: -4,
+  },
+  linkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+    marginTop: 4,
+  },
+  linkRowChevron: {
+    fontSize: 20,
+    color: '#9E9E9E',
   },
   version: {
     fontSize: 12,
