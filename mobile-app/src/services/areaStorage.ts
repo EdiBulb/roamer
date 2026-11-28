@@ -97,7 +97,7 @@ export async function mergeAreas(areaA: Area, areaB: Area, newName: string): Pro
   return newArea;
 }
 
-const AREAS_KEY = '@randomrun/areas';
+const AREAS_KEY = '@roamer/areas';
 
 export async function loadAreas(): Promise<Area[]> {
   const raw = await AsyncStorage.getItem(AREAS_KEY);

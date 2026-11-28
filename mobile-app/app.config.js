@@ -1,7 +1,7 @@
 module.exports = {
   expo: {
     name: 'Roamer',
-    slug: 'random-run',
+    slug: 'roamer',
     version: '1.0.0',
     orientation: 'portrait',
     icon: './assets/icon.png',
@@ -16,7 +16,7 @@ module.exports = {
       supportsTablet: true,
     },
     android: {
-      package: 'com.anonymous.randomrun',
+      package: 'com.roamer.app',
       adaptiveIcon: {
         foregroundImage: './assets/adaptive-icon.png',
         backgroundColor: '#0D1B2A',
@@ -45,7 +45,7 @@ module.exports = {
     ],
     extra: {
       eas: {
-        projectId: '0667cdd2-f70b-43f3-b5de-09c564accb6c',
+        projectId: 'df248812-4768-4d33-a150-1d5a7a15b2c7',
       },
     },
   },

@@ -44,7 +44,7 @@ npx expo start
 & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" reverse tcp:8081 tcp:8081
 
 # 3. 앱 실행 (deep link)
-& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" -s R3CX906K9ZL shell am start -a android.intent.action.VIEW -d "exp+random-run://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A8081" com.anonymous.randomrun
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" -s R3CX906K9ZL shell am start -a android.intent.action.VIEW -d "exp+roamer://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A8081" com.roamer.app
 ```
 
 ## EAS 클라우드 빌드 (독립 실행 APK)
@@ -52,7 +52,7 @@ npx expo start
 npx eas-cli build --platform android --profile preview --non-interactive
 ```
 - Expo 계정: gnsqud24 (qudgns246@gmail.com)
-- EAS 프로젝트: @gnsqud24/random-run
+- EAS 프로젝트: @gnsqud24/roamer
 - Windows 경로 제한(260자) 문제로 로컬 빌드 불가 → EAS 빌드만 사용
 
 ## DEMO_MODE

@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { RunRecord } from '../types';
 
-const HISTORY_KEY = '@randomrun/history';
+const HISTORY_KEY = '@roamer/history';
 
 export async function loadRunHistory(): Promise<RunRecord[]> {
   const raw = await AsyncStorage.getItem(HISTORY_KEY);
