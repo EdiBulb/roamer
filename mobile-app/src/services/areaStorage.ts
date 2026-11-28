@@ -1,6 +1,8 @@
 import { Area, Coordinate, RunRecord } from '../types';
 import { loadRunHistory, patchRunRecord } from './storage';
-import { fetchSegmentsInPolygon, matchTraceToSegments } from './overpassApi';
+import { fetchSegmentsInPolygon } from './overpassApi';
+import { matchTraceToSegments } from './matching';
+import { isConquered } from '../utils/stats';
 import { dataDir, deleteJsonFile, readAllJsonFiles, readJsonFile, writeJsonFile } from './fileStore';
 
 function haversineKm(a: Coordinate, b: Coordinate): number {
@@ -87,7 +89,7 @@ export async function mergeAreas(areaA: Area, areaB: Area, newName: string): Pro
     segments: newSegments,
     coloredSegmentIds: Array.from(newColoredIds),
     createdAt: new Date().toISOString(),
-    conquered: newSegments.length > 0 && newColoredIds.size >= newSegments.length * 0.8,
+    conquered: isConquered({ segments: newSegments, coloredSegmentIds: Array.from(newColoredIds) }),
   };
 
   for (const run of relevantRuns) {
@@ -182,5 +184,10 @@ export async function recalculateAreaColoredSegments(areaId: string): Promise<vo
   for (const run of allHistory.filter((r) => r.areaId === areaId)) {
     (run.coloredSegmentIds ?? []).forEach((id) => allColoredIds.add(id));
   }
-  await updateArea(areaId, (a) => ({ ...a, coloredSegmentIds: Array.from(allColoredIds) }));
+  // Recomputed from the runs that are left, so deleting a run can also take the flag back
+  // down — otherwise the map would keep showing a conquered flag on an area that no longer is.
+  await updateArea(areaId, (a) => {
+    const coloredSegmentIds = Array.from(allColoredIds);
+    return { ...a, coloredSegmentIds, conquered: isConquered({ segments: a.segments, coloredSegmentIds }) };
+  });
 }

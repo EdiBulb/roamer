@@ -1,55 +1,59 @@
 import { Coordinate, RoadSegment } from '../types';
+import { isPointInPolygon, polylineLengthM } from '../utils/geo';
 import { dataDir, readJsonFile, writeJsonFile } from './fileStore';
+
+export { isPointInPolygon } from '../utils/geo';
+export { matchTraceToSegments } from './matching';
 
 // ── Segment cache ─────────────────────────────────────────────────────────────
 // Kept as files in the OS cache directory (not AsyncStorage) — street data for one
 // bounding box can be several hundred KB.
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const cacheDir = () => dataDir('segments', 'cache');
-const cacheFile = (key: string) => `segs_v1_${key}.json`;
+const cacheFile = (key: string) => `segs_v2_${key}.json`;
 
-function bboxCacheKey(south: number, west: number, north: number, east: number): string {
-  // Round to 2 decimal places (~1 km grid) so nearby areas share the cache
-  const r = (n: number) => Math.round(n * 100) / 100;
-  return `${r(south)}_${r(west)}_${r(north)}_${r(east)}`;
+export interface BBox { south: number; west: number; north: number; east: number }
+
+interface CachedStreets { bbox: BBox; segments: RoadSegment[]; fetchedAt: number }
+
+export function bboxOf(polygon: Coordinate[]): BBox {
+  const lats = polygon.map((c) => c.latitude);
+  const lngs = polygon.map((c) => c.longitude);
+  return { south: Math.min(...lats), west: Math.min(...lngs), north: Math.max(...lats), east: Math.max(...lngs) };
 }
 
-async function readCache(key: string): Promise<RoadSegment[] | null> {
+// Rounded to 2 decimal places (~1 km grid) so re-drawing roughly the same area reuses the file.
+export function bboxCacheKey(b: BBox): string {
+  const r = (n: number) => Math.round(n * 100) / 100;
+  return `${r(b.south)}_${r(b.west)}_${r(b.north)}_${r(b.east)}`;
+}
+
+export function bboxContains(outer: BBox, inner: BBox): boolean {
+  return outer.south <= inner.south && outer.west <= inner.west && outer.north >= inner.north && outer.east >= inner.east;
+}
+
+// The cache key is rounded, so two different boxes can share it. The cached streets are only
+// reused when they were fetched for a box that fully covers the one asked for — otherwise the
+// new area would silently be missing the streets near its edges.
+export function isCacheUsable(cached: CachedStreets | null, wanted: BBox, now: number): cached is CachedStreets {
+  if (!cached || !cached.bbox) return false;
+  if (now - cached.fetchedAt > CACHE_TTL_MS) return false;
+  return bboxContains(cached.bbox, wanted);
+}
+
+async function readCache(key: string, wanted: BBox): Promise<RoadSegment[] | null> {
   try {
-    const cached = await readJsonFile<{ segments: RoadSegment[]; fetchedAt: number }>(cacheDir(), cacheFile(key));
-    if (!cached) return null;
-    if (Date.now() - cached.fetchedAt > CACHE_TTL_MS) return null;
+    const cached = await readJsonFile<CachedStreets>(cacheDir(), cacheFile(key));
+    if (!isCacheUsable(cached, wanted, Date.now())) return null;
     console.log('[Overpass] cache hit:', key);
     return cached.segments;
   } catch { return null; }
 }
 
-async function writeCache(key: string, segments: RoadSegment[]): Promise<void> {
+async function writeCache(key: string, bbox: BBox, segments: RoadSegment[]): Promise<void> {
   try {
-    writeJsonFile(cacheDir(), cacheFile(key), { segments, fetchedAt: Date.now() });
+    writeJsonFile(cacheDir(), cacheFile(key), { bbox, segments, fetchedAt: Date.now() });
   } catch {}
-}
-
-function distanceKm(a: Coordinate, b: Coordinate): number {
-  const R = 6371;
-  const dLat = ((b.latitude - a.latitude) * Math.PI) / 180;
-  const dLon = ((b.longitude - a.longitude) * Math.PI) / 180;
-  const lat1 = (a.latitude * Math.PI) / 180;
-  const lat2 = (b.latitude * Math.PI) / 180;
-  const x = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.asin(Math.sqrt(x));
-}
-
-function clipSegmentToCircle(
-  segment: RoadSegment,
-  center: Coordinate,
-  radiusKm: number,
-): RoadSegment | null {
-  const clipped = segment.coordinates.filter(
-    (coord) => distanceKm(coord, center) <= radiusKm,
-  );
-  if (clipped.length < 2) return null;
-  return { ...segment, coordinates: clipped };
 }
 
 const OVERPASS_ENDPOINTS = [
@@ -98,105 +102,32 @@ const WALKABLE_HIGHWAY = [
   'path', 'tertiary', 'secondary', 'primary', 'unclassified',
 ];
 
-export async function fetchSegmentsInArea(
-  center: Coordinate,
-  radiusM: number,
-): Promise<RoadSegment[]> {
-  const query = `
-    [out:json][timeout:25];
-    way["highway"~"^(${WALKABLE_HIGHWAY.join('|')})$"]
-      (around:${radiusM},${center.latitude},${center.longitude});
-    out geom;
-  `;
-
-  const json = await fetchOverpass(query, 20000);
-  const radiusKm = radiusM / 1000;
-  const segments: RoadSegment[] = (json.elements ?? [])
-    .filter((el: any) => el.type === 'way' && el.geometry?.length >= 2)
-    .map((el: any) => clipSegmentToCircle(
-      {
-        id: String(el.id),
-        coordinates: el.geometry.map((pt: any) => ({
-          latitude: pt.lat,
-          longitude: pt.lon,
-        })),
-      },
-      center,
-      radiusKm,
-    ))
-    .filter((seg: RoadSegment | null): seg is RoadSegment => seg !== null);
-
-  console.log(`[Overpass] fetchSegmentsInArea: ${segments.length} segments`);
-  return segments;
-}
-
-function pointToSegmentDistanceM(
-  point: Coordinate,
-  segA: Coordinate,
-  segB: Coordinate,
-): number {
-  const R = 6371000;
-  const toRad = (d: number): number => (d * Math.PI) / 180;
-
-  const lat1 = toRad(segA.latitude);
-  const lon1 = toRad(segA.longitude);
-  const lat2 = toRad(segB.latitude);
-  const lon2 = toRad(segB.longitude);
-  const lat0 = toRad(point.latitude);
-  const lon0 = toRad(point.longitude);
-
-  const dx = lon2 - lon1;
-  const dy = lat2 - lat1;
-  const len2 = dx * dx + dy * dy;
-  let t = len2 === 0 ? 0 : ((lon0 - lon1) * dx + (lat0 - lat1) * dy) / len2;
-  t = Math.max(0, Math.min(1, t));
-
-  const nearLat = lat1 + t * (lat2 - lat1);
-  const nearLon = lon1 + t * (lon2 - lon1);
-
-  const dLat = lat0 - nearLat;
-  const dLon = (lon0 - nearLon) * Math.cos((lat0 + nearLat) / 2);
-  return Math.sqrt(dLat * dLat + dLon * dLon) * R;
-}
-
-export function isPointInPolygon(point: Coordinate, polygon: Coordinate[]): boolean {
-  let inside = false;
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const xi = polygon[i].longitude, yi = polygon[i].latitude;
-    const xj = polygon[j].longitude, yj = polygon[j].latitude;
-    const intersect =
-      yi > point.latitude !== yj > point.latitude &&
-      point.longitude < ((xj - xi) * (point.latitude - yi)) / (yj - yi) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
+// Keeps the part of each street that lies inside the polygon. Streets left with less than a
+// metre of length (a stray node pair on the boundary) are dropped — they can never be "run".
+export function clipSegmentsToPolygon(all: RoadSegment[], polygon: Coordinate[]): RoadSegment[] {
+  return all
+    .map((seg) => ({
+      ...seg,
+      coordinates: seg.coordinates.filter((c) => isPointInPolygon(c, polygon)),
+    }))
+    .filter((seg) => seg.coordinates.length >= 2 && polylineLengthM(seg.coordinates) >= 1);
 }
 
 export async function fetchSegmentsInPolygon(polygon: Coordinate[]): Promise<RoadSegment[]> {
-  const lats = polygon.map((c) => c.latitude);
-  const lngs = polygon.map((c) => c.longitude);
-  const south = Math.min(...lats);
-  const north = Math.max(...lats);
-  const west = Math.min(...lngs);
-  const east = Math.max(...lngs);
+  const bbox = bboxOf(polygon);
+  const cacheKey = bboxCacheKey(bbox);
+  let allSegments = await readCache(cacheKey, bbox);
 
-  const cacheKey = bboxCacheKey(south, west, north, east);
-  const cached = await readCache(cacheKey);
-
-  let allSegments: RoadSegment[];
-
-  if (cached) {
-    allSegments = cached;
-  } else {
+  if (!allSegments) {
     // bbox query is faster server-side than poly; filter to polygon client-side
     const query = `
       [out:json][timeout:25];
       way["highway"~"^(${WALKABLE_HIGHWAY.join('|')})$"]
-        (${south},${west},${north},${east});
+        (${bbox.south},${bbox.west},${bbox.north},${bbox.east});
       out geom;
     `;
     const json = await fetchOverpass(query, 20000);
-    allSegments = (json.elements ?? [])
+    const fetched: RoadSegment[] = (json.elements ?? [])
       .filter((el: any) => el.type === 'way' && el.geometry?.length >= 2)
       .map((el: any) => ({
         id: String(el.id),
@@ -205,43 +136,12 @@ export async function fetchSegmentsInPolygon(polygon: Coordinate[]): Promise<Roa
           longitude: pt.lon,
         })),
       }));
-    await writeCache(cacheKey, allSegments);
-    console.log(`[Overpass] fetched ${allSegments.length} segments, cached as ${cacheKey}`);
+    allSegments = fetched;
+    await writeCache(cacheKey, bbox, fetched);
+    console.log(`[Overpass] fetched ${fetched.length} segments, cached as ${cacheKey}`);
   }
 
-  const segments = allSegments
-    .map((seg) => ({
-      ...seg,
-      coordinates: seg.coordinates.filter((c) => isPointInPolygon(c, polygon)),
-    }))
-    .filter((seg) => seg.coordinates.length >= 2);
-
+  const segments = clipSegmentsToPolygon(allSegments, polygon);
   console.log(`[Overpass] fetchSegmentsInPolygon: ${segments.length} segments in polygon`);
   return segments;
-}
-
-export function matchTraceToSegments(
-  trace: Coordinate[],
-  segments: RoadSegment[],
-  toleranceM = 20,
-): string[] {
-  const colored = new Set<string>();
-
-  for (const seg of segments) {
-    outer: for (const point of trace) {
-      for (let i = 0; i < seg.coordinates.length - 1; i++) {
-        const dist = pointToSegmentDistanceM(
-          point,
-          seg.coordinates[i],
-          seg.coordinates[i + 1],
-        );
-        if (dist <= toleranceM) {
-          colored.add(seg.id);
-          break outer;
-        }
-      }
-    }
-  }
-
-  return Array.from(colored);
 }
