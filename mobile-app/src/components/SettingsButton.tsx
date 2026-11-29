@@ -11,8 +11,8 @@ interface Props {
   testID?: string;
 }
 
-// The settings button in the top-right corner of the History and Stats headers, with the
-// settings sheet it opens. A line icon from the same set as the tab bar (an emoji gear looked
+// The settings button in the top-right corner of the Stats header, with the settings sheet it
+// opens. A line icon from the same set as the tab bar (an emoji gear looked
 // different on every phone and clashed with the rest), on a round 44 pt target.
 export function SettingsButton({ onDataRestored, testID = 'settings-button' }: Props) {
   const { settings, update } = useSettings();

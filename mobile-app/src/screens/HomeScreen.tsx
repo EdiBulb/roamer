@@ -5,7 +5,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RunCard } from '../components/RunCard';
 import { RunDetailModal } from '../components/RunDetailModal';
 import { useRunHistory } from '../hooks/useRunHistory';
-import { SettingsButton } from '../components/SettingsButton';
 import { restoreFromBackup } from '../components/restoreFlow';
 import { useSettings } from '../hooks/useSettings';
 import { Area, RunRecord } from '../types';
@@ -68,11 +67,7 @@ export function HomeScreen() {
   return (
     <View style={styles.container}>
       <View style={[styles.header, { paddingTop: insets.top + 24 }]}>
-        <View style={styles.headerTop}>
-          <Text style={styles.title}>History</Text>
-          {/* Settings sit on both list tabs, where people look for them first. */}
-          <SettingsButton onDataRestored={reload} testID="history-settings-button" />
-        </View>
+        <Text style={styles.title}>History</Text>
         {/* Always says what this tab is, also before the first run. */}
         <Text style={styles.subtitle} testID="discoveries-subtitle">
           {history.length > 0
@@ -174,7 +169,6 @@ const styles = StyleSheet.create({
   },
   restoreLink: { marginTop: 14, paddingVertical: 8, paddingHorizontal: 12 },
   restoreLinkText: { fontSize: 14, fontWeight: '700', color: '#047857' },
-  headerTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   title: { fontSize: 28, fontWeight: '800', color: '#1A1A1A' },
   subtitle: { fontSize: 14, color: '#757575', marginTop: 4 },
   filterBar: { backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: '#F0F0F0' },

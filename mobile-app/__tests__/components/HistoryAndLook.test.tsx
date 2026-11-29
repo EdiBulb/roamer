@@ -217,4 +217,19 @@ describe('Stats', () => {
     expect(screen.getByTestId('badges-total')).toHaveTextContent('400 m of street painted · 600 m to go for First Step');
     expect(screen.getByText('Painted your first 1 km of street')).toBeTruthy();
   });
+
+  it('keeps the badges window open when a badge is tapped, and shows progress to the next one', async () => {
+    await render(<CalendarScreen />);
+    await act(async () => {});
+    await fireEvent.press(screen.getByTestId('badges-button'));
+    expect(screen.getByText('0 of 6 earned')).toBeTruthy();
+    const next = screen.getByTestId('badge-next');
+    expect(next).toHaveTextContent(/First Step/);
+    expect(next).toHaveTextContent(/40%/); // 400 m of the first 1 km
+    await fireEvent.press(next);
+    await fireEvent.press(screen.getAllByTestId('badge-locked')[0]);
+    expect(screen.getByTestId('badges-total')).toBeTruthy(); // still open
+    await fireEvent.press(screen.getByTestId('badges-close-button'));
+    expect(screen.queryByTestId('badges-total')).toBeNull();
+  });
 });

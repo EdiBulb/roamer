@@ -180,7 +180,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   streetsBadge: {
-    backgroundColor: 'rgba(76,175,80,0.9)',
+    backgroundColor: 'rgba(16,185,129,0.92)',
     borderRadius: 8,
     paddingHorizontal: 7,
     paddingVertical: 2,

@@ -961,7 +961,7 @@ const styles = StyleSheet.create({
     borderStyle: 'dashed',
     borderColor: '#10B981',
     borderRadius: 16,
-    backgroundColor: 'rgba(165,214,167,0.18)',
+    backgroundColor: 'rgba(110,231,183,0.18)',
   },
   areaNamePillText: { fontSize: 15, fontWeight: '600', color: '#047857' },
   loadingTitle: {

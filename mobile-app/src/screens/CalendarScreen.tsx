@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
-import { Image, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { Calendar, DateData } from 'react-native-calendars';
 import { useFocusEffect } from '@react-navigation/native';
 import { useRunHistory } from '../hooks/useRunHistory';
@@ -120,6 +121,7 @@ export function CalendarScreen() {
   // Badges go by the total length of street painted by the saved runs.
   const paintedKm = totalPaintedKm(history);
   const nextBadge = getNextBadge(paintedKm);
+  const earnedCount = BADGES.filter((b) => paintedKm >= b.requiredKm).length;
 
   const markedDates = history.reduce<Record<string, { marked?: boolean; selected?: boolean }>>((acc, record) => {
     acc[localDateKey(new Date(record.date))] = { marked: true };
@@ -311,7 +313,7 @@ export function CalendarScreen() {
         </View>
 
         <TouchableOpacity style={styles.badgeButton} onPress={() => setBadgeModalVisible(true)} activeOpacity={0.8} testID="badges-button">
-          <Text style={styles.badgeButtonText}>🏅 View My Badges</Text>
+          <Text style={styles.badgeButtonText}>🏅 View My Badges · {earnedCount} of {BADGES.length}</Text>
         </TouchableOpacity>
       </View>
 
@@ -329,33 +331,59 @@ export function CalendarScreen() {
         />
       )}
 
-      {/* Badge modal */}
+      {/* Badge window. The dimmed background closes it; touches on the card itself (a badge, the
+          list) do not - they used to fall through to the background and close it. */}
       <Modal visible={badgeModalVisible} transparent animationType="fade" onRequestClose={() => setBadgeModalVisible(false)}>
-        <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setBadgeModalVisible(false)}>
+        <View style={styles.modalOverlay}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setBadgeModalVisible(false)} accessibilityLabel="Close badges" />
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>My Badges</Text>
+            <Text style={styles.modalSub}>{earnedCount} of {BADGES.length} earned</Text>
             <Text style={styles.modalStreets} testID="badges-total">
               {formatStreetLength(paintedKm * 1000, units)} of street painted
               {nextBadge ? ` · ${formatStreetLength((nextBadge.requiredKm - paintedKm) * 1000, units)} to go for ${nextBadge.name}` : ''}
             </Text>
-            {BADGES.map((badge) => {
-              const earned = paintedKm >= badge.requiredKm;
-              return (
-                <View key={badge.id} style={[styles.badgeRow, !earned && styles.badgeRowLocked]}>
-                  <Text style={[styles.badgeEmoji, !earned && styles.badgeEmojiLocked]}>{badge.emoji}</Text>
-                  <View style={styles.badgeInfo}>
-                    <Text style={[styles.badgeName, !earned && styles.badgeNameLocked]}>{badge.name}</Text>
-                    <Text style={styles.badgeDesc}>{badgeDescription(badge, units)}</Text>
+            <ScrollView style={styles.badgeList} contentContainerStyle={styles.badgeListContent} showsVerticalScrollIndicator={false}>
+              {BADGES.map((badge, index) => {
+                const earned = paintedKm >= badge.requiredKm;
+                const isNext = nextBadge?.id === badge.id;
+                // How far along the next badge is, counted from the one before it.
+                const from = index === 0 ? 0 : BADGES[index - 1].requiredKm;
+                const share = Math.max(0, Math.min(1, (paintedKm - from) / (badge.requiredKm - from)));
+                return (
+                  <View
+                    key={badge.id}
+                    style={[styles.badgeRow, earned && styles.badgeRowEarned, isNext && styles.badgeRowNext]}
+                    testID={earned ? 'badge-earned' : isNext ? 'badge-next' : 'badge-locked'}
+                  >
+                    <View style={[styles.badgeIcon, !earned && styles.badgeIconLocked]}>
+                      <Text style={[styles.badgeEmoji, !earned && !isNext && styles.badgeEmojiLocked]}>{badge.emoji}</Text>
+                    </View>
+                    <View style={styles.badgeInfo}>
+                      <Text style={[styles.badgeName, !earned && !isNext && styles.badgeNameLocked]}>{badge.name}</Text>
+                      <Text style={styles.badgeDesc}>{badgeDescription(badge, units)}</Text>
+                      {isNext && (
+                        <View style={styles.badgeBar}>
+                          <View style={[styles.badgeBarFill, { width: `${share * 100}%` }]} />
+                        </View>
+                      )}
+                    </View>
+                    {earned ? (
+                      <Ionicons name="checkmark-circle" size={22} color="#10B981" />
+                    ) : isNext ? (
+                      <Text style={styles.badgePct}>{Math.floor(share * 100)}%</Text>
+                    ) : (
+                      <Ionicons name="lock-closed" size={16} color="#BDBDBD" />
+                    )}
                   </View>
-                  {earned && <Text style={styles.checkmark}>✓</Text>}
-                </View>
-              );
-            })}
-            <TouchableOpacity style={styles.modalClose} onPress={() => setBadgeModalVisible(false)}>
+                );
+              })}
+            </ScrollView>
+            <TouchableOpacity style={styles.modalClose} onPress={() => setBadgeModalVisible(false)} testID="badges-close-button">
               <Text style={styles.modalCloseText}>Close</Text>
             </TouchableOpacity>
           </View>
-        </TouchableOpacity>
+        </View>
       </Modal>
     </ScrollView>
   );
@@ -470,21 +498,32 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   modalTitle: { fontSize: 20, fontWeight: '800', color: '#1A1A1A', textAlign: 'center' },
-  modalStreets: { fontSize: 13, color: '#888', textAlign: 'center', marginTop: -4, marginBottom: 4 },
+  modalSub: { fontSize: 14, fontWeight: '700', color: '#047857', textAlign: 'center', marginTop: -6 },
+  modalStreets: { fontSize: 13, color: '#616161', textAlign: 'center', marginTop: -4, marginBottom: 4 },
+  badgeList: { maxHeight: 420 },
+  badgeListContent: { gap: 6 },
   badgeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
-    paddingVertical: 6,
+    gap: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 14,
   },
-  badgeRowLocked: { opacity: 0.35 },
-  badgeEmoji: { fontSize: 32, width: 40, textAlign: 'center' },
-  badgeEmojiLocked: { filter: undefined },
-  badgeInfo: { flex: 1 },
+  badgeRowEarned: { backgroundColor: '#ECFDF5' },
+  badgeRowNext: { borderWidth: 1.5, borderColor: '#A7F3D0' },
+  badgeIcon: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
+  badgeIconLocked: { backgroundColor: '#F3F4F6' },
+  badgeEmoji: { fontSize: 26 },
+  // Locked badges are dimmed, but their text stays readable.
+  badgeEmojiLocked: { opacity: 0.35 },
+  badgeInfo: { flex: 1, gap: 2 },
   badgeName: { fontSize: 15, fontWeight: '700', color: '#1A1A1A' },
-  badgeNameLocked: { color: '#888' },
-  badgeDesc: { fontSize: 12, color: '#888', marginTop: 1 },
-  checkmark: { fontSize: 16, color: '#10B981', fontWeight: '800' },
+  badgeNameLocked: { color: '#9E9E9E' },
+  badgeDesc: { fontSize: 12, color: '#757575' },
+  badgeBar: { height: 5, borderRadius: 3, backgroundColor: '#E5E7EB', overflow: 'hidden', marginTop: 4 },
+  badgeBarFill: { height: 5, backgroundColor: '#10B981' },
+  badgePct: { fontSize: 13, fontWeight: '800', color: '#047857' },
   modalClose: {
     backgroundColor: '#10B981',
     borderRadius: 20,
