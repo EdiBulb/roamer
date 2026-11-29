@@ -226,7 +226,7 @@ describe('share card map URL', () => {
   it('draws today’s streets on top (listed after the older ones)', () => {
     const [a, b] = [street('a', [0, 0], [50, 0]), street('b', [0, 20], [50, 20])];
     const url = buildShareMapUrl([a, b], new Set(['a']), new Set(['b']), { token });
-    expect(url.indexOf('4CAF50')).toBeLessThan(url.indexOf('FF6B6B'));
+    expect(url.indexOf('10B981')).toBeLessThan(url.indexOf('FF6B6B'));
   });
 
   it('does not draw a street twice when it was painted before and again today', () => {

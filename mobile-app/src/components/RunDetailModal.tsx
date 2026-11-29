@@ -338,7 +338,7 @@ const styles = StyleSheet.create({
     padding: 0,
   },
   nameSaveBtn: {
-    backgroundColor: '#4CAF50',
+    backgroundColor: '#10B981',
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 4,
@@ -426,7 +426,7 @@ const styles = StyleSheet.create({
   statLabel: { fontSize: 11, color: '#757575', letterSpacing: 0.5, fontWeight: '500' },
   stoppedNote: { fontSize: 12, color: '#757575', textAlign: 'center', marginTop: -6 },
   streetsBadge: {
-    backgroundColor: '#E8F5E9',
+    backgroundColor: '#ECFDF5',
     marginHorizontal: 16,
     marginTop: 12,
     borderRadius: 12,
@@ -455,7 +455,7 @@ const styles = StyleSheet.create({
     lineHeight: 22,
   },
   memoSaveBtn: {
-    backgroundColor: '#1A1A1A',
+    backgroundColor: '#0D1B2A',
     borderRadius: 12,
     paddingVertical: 13,
     alignItems: 'center',

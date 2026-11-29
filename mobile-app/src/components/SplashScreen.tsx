@@ -54,7 +54,7 @@ const styles = StyleSheet.create({
   line: {
     width: 40,
     height: 3,
-    backgroundColor: '#4CAF50',
+    backgroundColor: '#10B981',
     borderRadius: 2,
   },
   tagline: {

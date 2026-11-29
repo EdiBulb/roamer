@@ -29,8 +29,8 @@ src/
   hooks/         # useLocation, useRunHistory, useSettings (설정은 모든 화면이 공유하는 저장소 하나)
   utils/         # 화면과 분리된 순수 계산 (geo, format, stats, staticMap) — 단위 테스트 대상
   types/         # TypeScript 타입 (index.ts — Area, RoadSegment, RunRecord 등)
-  constants/     # 앱 상수 (index.ts — MAPBOX_TOKEN, 지도 색상)
-  navigation/    # 하단 탭 네비게이터 (Home / Run / Calendar)
+  constants/     # 앱 상수 (index.ts — MAPBOX_TOKEN, 브랜드 색 BRAND·BRAND_DARK·NAVY, 지도 색상)
+  navigation/    # 하단 탭: History(HomeScreen) / Run(RunScreen) / Stats(CalendarScreen). 아이콘은 Ionicons
 __tests__/       # Jest 테스트 (unit / services / components / sim — GPS 시뮬레이션) + 실제 도로 데이터 fixture
 e2e/maestro/     # UI 자동화 테스트 흐름 (Maestro)
 scripts/         # 기기 점검 스크립트 (GPS 재현, 색칠 정확도, 성능)
@@ -124,6 +124,7 @@ npx eas-cli build --platform android --profile preview --non-interactive       #
 - 새 파일 생성 시 커밋에 반드시 포함 (git add 누락 주의)
 - 커밋 전 `git diff --stat HEAD`로 변경 파일 확인
 - 변경 후 `npm run check`로 타입 체크와 테스트를 함께 돌린다
+- 색은 온보딩·스플래시·아이콘과 같은 에메랄드(`#10B981`, 흰 배경 위 글자는 `#047857`)와 남색(`#0D1B2A`)을 쓴다 (`constants/index.ts`). 예전 초록 `#4CAF50`·검정 버튼 `#1A1A1A`를 새로 쓰지 말 것
 - 거리·시간·페이스 표시는 `utils/format.ts`만 쓴다 (화면마다 따로 만들면 단위 설정이 어긋난다)
 
 ## 하지 말 것
@@ -143,3 +144,4 @@ npx eas-cli build --platform android --profile preview --non-interactive       #
 - `.easignore`(저장소 루트)가 있으면 EAS는 `.gitignore`를 보지 않는다. **`.gitignore`에 무시할 것을 추가하면 `.easignore`에도 추가할 것** (특히 `.env`)
 - Maestro UI 테스트는 작성만 했고 아직 실행해 보지 못함 (`TESTING.md` 참고)
 - 다음 단계(베타 테스트 재개, 스토어 출시 등)는 아직 정하지 않음
+- 2026-11-29 (네 번째): 탭 이름을 History · Run · Stats로, 색을 온보딩과 같은 에메랄드·남색으로 통일, Run 탭 카드에 현재 Area 진행률 표시

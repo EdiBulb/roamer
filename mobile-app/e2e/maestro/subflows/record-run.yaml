@@ -1,5 +1,5 @@
 # Runs once around the block by St Patrick's Cathedral (about 360 m) and stops on the
-# run summary screen. Expects the Journey tab with an area selected.
+# run summary screen. Expects the Run tab with an area selected.
 appId: com.roamer.app
 tags:
   - subflow

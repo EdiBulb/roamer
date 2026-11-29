@@ -340,7 +340,7 @@ const TRACKING_OPTIONS = {
   foregroundService: {
     notificationTitle: 'Roamer is tracking your run',
     notificationBody: 'Tap to return to the app',
-    notificationColor: '#4CAF50',
+    notificationColor: '#10B981',
   },
 };
 

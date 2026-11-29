@@ -10,7 +10,7 @@ name: Units setting reaches every screen
 
 - assertVisible: "min/km"
 - tapOn:
-    id: "tab-trail"
+    id: "tab-stats"
 - tapOn:
     id: "settings-button"
 # Leftovers from the old turn-by-turn navigation must not come back.
@@ -24,12 +24,12 @@ name: Units setting reaches every screen
 - assertVisible: "mi"
 
 - tapOn:
-    id: "tab-discoveries"
+    id: "tab-history"
 - assertVisible: "min/mi"
 - assertNotVisible: "min/km"
 
 - tapOn:
-    id: "tab-journey"
+    id: "tab-run"
 - tapOn:
     id: "start-run-button"
 - extendedWaitUntil:

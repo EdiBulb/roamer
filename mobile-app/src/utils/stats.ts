@@ -112,7 +112,7 @@ export function currentStreak(runDates: Date[], today: Date = new Date()): numbe
 }
 
 // Monday of the week a date falls in, at midnight local time (weeks run Monday–Sunday, as on
-// the Trail calendar).
+// the Stats calendar).
 function startOfWeek(date: Date): Date {
   const monday = new Date(date);
   monday.setHours(0, 0, 0, 0);

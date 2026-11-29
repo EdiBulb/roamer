@@ -37,7 +37,7 @@ name: History - note and delete
 - assertVisible: "No runs yet"
 
 - tapOn:
-    id: "tab-journey"
+    id: "tab-run"
 - extendedWaitUntil:
     visible: ".*E2E Block · 0% explored.*"
     timeout: 30000

@@ -23,7 +23,7 @@ const STYLE_TIMEOUT_MS = 6000;
 
 export const RUN_MAP_COLORS = {
   street: '#2C2C2C',
-  painted: '#4CAF50',
+  painted: '#10B981',
   route: '#1565C0',
 };
 

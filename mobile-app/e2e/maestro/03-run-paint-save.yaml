@@ -25,13 +25,13 @@ name: Run, paint streets, save
 
 # The area's progress moved off 0%.
 - tapOn:
-    id: "tab-journey"
+    id: "tab-run"
 - extendedWaitUntil:
     visible: ".*E2E Block · (?!0%)[0-9.]+% explored.*"
     timeout: 30000
 
-# Trail counts it.
+# Stats counts it.
 - tapOn:
-    id: "tab-trail"
+    id: "tab-stats"
 - assertVisible: "CURRENT STREAK"
 - assertVisible: ".*1 day.*"

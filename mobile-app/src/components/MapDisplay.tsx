@@ -413,7 +413,7 @@ export function MapDisplay({
             <MapboxGL.ShapeSource id="area-existing" shape={areaSegmentGeoJSON.existing}>
               <MapboxGL.LineLayer
                 id="area-existing-line"
-                style={{ lineColor: '#4CAF50', lineWidth: 4, lineJoin: 'round', lineCap: 'round', lineOpacity: 1 }}
+                style={{ lineColor: '#10B981', lineWidth: 4, lineJoin: 'round', lineCap: 'round', lineOpacity: 1 }}
               />
             </MapboxGL.ShapeSource>
           </>
@@ -473,7 +473,7 @@ export function MapDisplay({
             <Text style={styles.routeLegendText}>Remaining</Text>
           </View>
           <View style={styles.routeLegendItem}>
-            <View style={[styles.routeLegendDot, { backgroundColor: '#4CAF50' }]} />
+            <View style={[styles.routeLegendDot, { backgroundColor: '#10B981' }]} />
             <Text style={styles.routeLegendText}>Explored</Text>
           </View>
           {isRunning && (

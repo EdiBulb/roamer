@@ -38,7 +38,7 @@ name: Create an area
       true: ${DEV_CLIENT == 'true'}
     file: subflows/open-dev-client.yaml
 - tapOn:
-    id: "tab-journey"
+    id: "tab-run"
 - extendedWaitUntil:
     visible: ".*E2E Block · 0% explored.*"
     timeout: 60000

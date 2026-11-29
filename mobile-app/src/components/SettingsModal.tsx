@@ -63,7 +63,7 @@ export function SettingsModal({ visible, settings, onUpdate, onClose }: Props) {
             <Switch
               value={settings.voiceEnabled}
               onValueChange={(v) => onUpdate({ voiceEnabled: v })}
-              trackColor={{ true: '#4CAF50' }}
+              trackColor={{ true: '#10B981' }}
               thumbColor="#fff"
               testID="voice-alerts-switch"
             />
@@ -78,7 +78,7 @@ export function SettingsModal({ visible, settings, onUpdate, onClose }: Props) {
             <Switch
               value={settings.autoPause}
               onValueChange={(v) => onUpdate({ autoPause: v })}
-              trackColor={{ true: '#4CAF50' }}
+              trackColor={{ true: '#10B981' }}
               thumbColor="#fff"
               testID="auto-pause-switch"
             />

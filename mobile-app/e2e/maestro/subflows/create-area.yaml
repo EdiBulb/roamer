@@ -1,11 +1,11 @@
 # Draws a four-corner area around the current position and waits for its streets to load.
-# Expects to start on any tab; ends on the Journey tab with the area selected.
+# Expects to start on any tab; ends on the Run tab with the area selected.
 appId: com.roamer.app
 tags:
   - subflow
 ---
 - tapOn:
-    id: "tab-journey"
+    id: "tab-run"
 - extendedWaitUntil:
     visible:
       id: "create-first-area-button"

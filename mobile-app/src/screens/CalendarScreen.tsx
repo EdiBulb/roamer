@@ -93,7 +93,7 @@ const stampStyles = StyleSheet.create({
     fontWeight: '800',
   },
   dayTextToday: {
-    color: '#4CAF50',
+    color: '#10B981',
     fontWeight: '800',
   },
   dayTextDisabled: {
@@ -151,7 +151,7 @@ export function CalendarScreen() {
     if (detailRecord?.id === id) setDetailRecord({ ...detailRecord, name });
   }
 
-  // Same as deleting from Discoveries: the area is worked out again from the runs that are left.
+  // Same as deleting from History: the area is worked out again from the runs that are left.
   async function handleDelete(id: string) {
     const record = history.find((r) => r.id === id);
     await removeRecord(id);
@@ -192,12 +192,12 @@ export function CalendarScreen() {
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <View style={[styles.header, { paddingTop: insets.top + 24 }]}>
         <View style={styles.headerTop}>
-          <Text style={styles.title}>Trail</Text>
+          <Text style={styles.title}>Stats</Text>
           <TouchableOpacity style={styles.gearBtn} onPress={() => setShowSettings(true)} activeOpacity={0.7} testID="settings-button" accessibilityLabel="Settings">
             <Text style={styles.gearBtnText}>⚙️</Text>
           </TouchableOpacity>
         </View>
-        <Text style={styles.subtitle}>Your progress: streaks, totals and badges</Text>
+        <Text style={styles.subtitle}>Streaks, totals and badges</Text>
       </View>
 
       {/* This month stats */}
@@ -246,7 +246,7 @@ export function CalendarScreen() {
         onDayPress={(day) => setPickedDay((current) => (current === day.dateString ? null : day.dateString))}
         firstDay={1}
         theme={{
-          arrowColor: '#4CAF50',
+          arrowColor: '#10B981',
           textMonthFontWeight: '800',
           textMonthFontSize: 16,
           calendarBackground: '#fff',
@@ -459,12 +459,12 @@ const styles = StyleSheet.create({
   streakLabel: { fontSize: 11, fontWeight: '700', color: '#BF360C', letterSpacing: 1 },
   badgeButton: {
     marginTop: 20,
-    backgroundColor: '#F1F8E9',
+    backgroundColor: '#ECFDF5',
     borderRadius: 14,
     paddingVertical: 14,
     alignItems: 'center',
   },
-  badgeButtonText: { fontSize: 15, fontWeight: '700', color: '#388E3C' },
+  badgeButtonText: { fontSize: 15, fontWeight: '700', color: '#059669' },
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.45)',
@@ -494,9 +494,9 @@ const styles = StyleSheet.create({
   badgeName: { fontSize: 15, fontWeight: '700', color: '#1A1A1A' },
   badgeNameLocked: { color: '#888' },
   badgeDesc: { fontSize: 12, color: '#888', marginTop: 1 },
-  checkmark: { fontSize: 16, color: '#4CAF50', fontWeight: '800' },
+  checkmark: { fontSize: 16, color: '#10B981', fontWeight: '800' },
   modalClose: {
-    backgroundColor: '#4CAF50',
+    backgroundColor: '#10B981',
     borderRadius: 20,
     paddingVertical: 13,
     alignItems: 'center',

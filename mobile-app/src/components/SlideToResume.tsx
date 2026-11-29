@@ -72,7 +72,7 @@ const styles = StyleSheet.create({
   track: {
     width: TRACK_WIDTH,
     height: THUMB_SIZE + 8,
-    backgroundColor: '#E8F5E9',
+    backgroundColor: '#ECFDF5',
     borderRadius: (THUMB_SIZE + 8) / 2,
     justifyContent: 'center',
     alignItems: 'center',
@@ -81,7 +81,7 @@ const styles = StyleSheet.create({
   label: {
     position: 'absolute',
     fontSize: 13,
-    color: '#4CAF50',
+    color: '#10B981',
     fontWeight: '600',
     letterSpacing: 0.5,
   },
@@ -91,7 +91,7 @@ const styles = StyleSheet.create({
     width: THUMB_SIZE,
     height: THUMB_SIZE,
     borderRadius: THUMB_SIZE / 2,
-    backgroundColor: '#4CAF50',
+    backgroundColor: '#10B981',
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#000',

@@ -1,4 +1,4 @@
-# From the run summary: save, dismiss any badge pop-up, and return to Discoveries.
+# From the run summary: save, dismiss any badge pop-up, and return to History.
 appId: com.roamer.app
 tags:
   - subflow

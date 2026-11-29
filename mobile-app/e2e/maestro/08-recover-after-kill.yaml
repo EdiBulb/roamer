@@ -37,7 +37,7 @@ name: Recover a run after the app is killed
       true: ${DEV_CLIENT == 'true'}
     file: subflows/open-dev-client.yaml
 - tapOn:
-    id: "tab-journey"
+    id: "tab-run"
 # The running screen is back, with the distance already covered.
 - extendedWaitUntil:
     visible:
@@ -65,7 +65,7 @@ name: Recover a run after the app is killed
       true: ${DEV_CLIENT == 'true'}
     file: subflows/open-dev-client.yaml
 - tapOn:
-    id: "tab-journey"
+    id: "tab-run"
 - extendedWaitUntil:
     visible: "This run wasn.t saved last time.*"
     timeout: 60000

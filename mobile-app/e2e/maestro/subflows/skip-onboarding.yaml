@@ -6,4 +6,4 @@ tags:
     visible: "Skip"
     timeout: 60000
 - tapOn: "Skip"
-- assertVisible: "Discoveries"
+- assertVisible: "History"

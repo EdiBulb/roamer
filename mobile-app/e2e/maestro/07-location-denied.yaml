@@ -14,7 +14,7 @@ name: Location permission denied
     file: subflows/open-dev-client.yaml
 - runFlow: subflows/skip-onboarding.yaml
 - tapOn:
-    id: "tab-journey"
+    id: "tab-run"
 - extendedWaitUntil:
     visible:
       id: "location-error"

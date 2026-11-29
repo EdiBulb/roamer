@@ -56,7 +56,7 @@ export function HomeScreen() {
   if (loading) {
     return (
       <View style={styles.centered}>
-        <ActivityIndicator size="large" color="#4CAF50" />
+        <ActivityIndicator size="large" color="#10B981" />
       </View>
     );
   }
@@ -64,7 +64,7 @@ export function HomeScreen() {
   return (
     <View style={styles.container}>
       <View style={[styles.header, { paddingTop: insets.top + 24 }]}>
-        <Text style={styles.title}>Discoveries</Text>
+        <Text style={styles.title}>History</Text>
         {/* Always says what this tab is, also before the first run. */}
         <Text style={styles.subtitle} testID="discoveries-subtitle">
           {history.length > 0
@@ -113,7 +113,7 @@ export function HomeScreen() {
               activeOpacity={0.8}
               testID="empty-start-button"
             >
-              <Text style={styles.emptyButtonText}>Go to Journey</Text>
+              <Text style={styles.emptyButtonText}>Go to Run</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -170,7 +170,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#E0E0E0',
   },
-  filterChipActive: { backgroundColor: '#1A1A1A', borderColor: '#1A1A1A' },
+  filterChipActive: { backgroundColor: '#0D1B2A', borderColor: '#0D1B2A' },
   filterChipText: { fontSize: 13, fontWeight: '600', color: '#666' },
   filterChipTextActive: { color: '#fff' },
   list: { paddingTop: 16, paddingBottom: 32 },
@@ -179,6 +179,6 @@ const styles = StyleSheet.create({
   emptyEmoji: { fontSize: 56 },
   emptyTitle: { fontSize: 20, fontWeight: '700', color: '#1A1A1A' },
   emptySubtitle: { fontSize: 14, color: '#757575', textAlign: 'center', paddingHorizontal: 40 },
-  emptyButton: { marginTop: 8, backgroundColor: '#4CAF50', borderRadius: 24, paddingVertical: 12, paddingHorizontal: 28 },
+  emptyButton: { marginTop: 8, backgroundColor: '#10B981', borderRadius: 24, paddingVertical: 12, paddingHorizontal: 28 },
   emptyButtonText: { color: '#fff', fontSize: 15, fontWeight: '700' },
 });

@@ -25,7 +25,7 @@ name: Discard a run
     id: "start-run-button"
 - assertVisible: ".*E2E Block · 0% explored.*"
 - tapOn:
-    id: "tab-discoveries"
+    id: "tab-history"
 - assertVisible: "No runs yet"
 
 # It does not come back after a restart.
@@ -36,7 +36,7 @@ name: Discard a run
       true: ${DEV_CLIENT == 'true'}
     file: subflows/open-dev-client.yaml
 - tapOn:
-    id: "tab-journey"
+    id: "tab-run"
 - extendedWaitUntil:
     visible:
       id: "start-run-button"

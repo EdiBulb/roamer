@@ -27,7 +27,7 @@ name: First launch - onboarding and empty states
 - assertVisible: "Track your journey"
 - tapOn: "Start Exploring.*"
 
-# The app opens on Journey. With no areas it explains what to do first.
+# The app opens on the Run tab. With no areas it explains what to do first.
 - extendedWaitUntil:
     visible:
       id: "start-run-button"
@@ -39,7 +39,7 @@ name: First launch - onboarding and empty states
 
 # Empty history says what the tab is and offers a way forward.
 - tapOn:
-    id: "tab-discoveries"
+    id: "tab-history"
 - assertVisible: "Your runs"
 - assertVisible: "No runs yet"
 - tapOn:
@@ -47,10 +47,10 @@ name: First launch - onboarding and empty states
 - assertVisible:
     id: "start-run-button"
 
-# Trail works with no data.
+# Stats works with no data.
 - tapOn:
-    id: "tab-trail"
-- assertVisible: "Your progress.*"
+    id: "tab-stats"
+- assertVisible: "Streaks, totals and badges"
 - assertNotVisible: "CURRENT STREAK"
 - assertNotVisible: "WEEKS IN A ROW"
 
@@ -62,6 +62,6 @@ name: First launch - onboarding and empty states
       true: ${DEV_CLIENT == 'true'}
     file: subflows/open-dev-client.yaml
 - extendedWaitUntil:
-    visible: "Discoveries"
+    visible: "History"
     timeout: 60000
 - assertNotVisible: "Skip"
