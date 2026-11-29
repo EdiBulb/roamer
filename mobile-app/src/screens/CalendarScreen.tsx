@@ -5,7 +5,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useRunHistory } from '../hooks/useRunHistory';
 import { loadAreas, recalculateAreaColoredSegments } from '../services/areaStorage';
 import { BADGES, badgeDescription, getNextBadge, totalPaintedKm } from '../services/badges';
-import { SettingsModal } from '../components/SettingsModal';
+import { SettingsButton } from '../components/SettingsButton';
 import { RunDetailModal } from '../components/RunDetailModal';
 import { useSettings } from '../hooks/useSettings';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -102,10 +102,9 @@ const stampStyles = StyleSheet.create({
 });
 
 export function CalendarScreen() {
-  const { settings, update: updateSettings } = useSettings();
+  const { settings } = useSettings();
   const { history, refresh, removeRecord, renameRecord } = useRunHistory();
   const [badgeModalVisible, setBadgeModalVisible] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
   const [areas, setAreas] = useState<Area[]>([]);
   // The day tapped on the calendar ("2026-11-29"), whose runs are listed under it.
   const [pickedDay, setPickedDay] = useState<string | null>(null);
@@ -193,9 +192,7 @@ export function CalendarScreen() {
       <View style={[styles.header, { paddingTop: insets.top + 24 }]}>
         <View style={styles.headerTop}>
           <Text style={styles.title}>Stats</Text>
-          <TouchableOpacity style={styles.gearBtn} onPress={() => setShowSettings(true)} activeOpacity={0.7} testID="settings-button" accessibilityLabel="Settings">
-            <Text style={styles.gearBtnText}>⚙️</Text>
-          </TouchableOpacity>
+          <SettingsButton onDataRestored={refresh} testID="settings-button" />
         </View>
         <Text style={styles.subtitle}>Streaks, totals and badges</Text>
       </View>
@@ -318,12 +315,7 @@ export function CalendarScreen() {
         </TouchableOpacity>
       </View>
 
-      <SettingsModal
-        visible={showSettings}
-        settings={settings}
-        onUpdate={updateSettings}
-        onClose={() => setShowSettings(false)}
-      />
+
 
       {detailRecord && (
         <RunDetailModal
@@ -384,8 +376,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  gearBtn: { padding: 4 },
-  gearBtnText: { fontSize: 22 },
   title: { fontSize: 28, fontWeight: '800', color: '#1A1A1A' },
   subtitle: { fontSize: 14, color: '#757575', marginTop: 4 },
   section: {

@@ -6,6 +6,16 @@ jest.mock('@react-native-async-storage/async-storage', () => require('./__tests_
 // An in-memory file system, so the storage code can run without a device.
 jest.mock('expo-file-system', () => require('./__tests__/helpers/fakeFileSystem'));
 
+// Icon fonts are loaded through expo-asset, which Jest cannot resolve from here (Metro can).
+// Icons render as a plain element named after the icon.
+jest.mock('@expo/vector-icons', () => {
+  const React = require('react');
+  const { Text } = require('react-native');
+  const Icon = ({ name }) => React.createElement(Text, null, name);
+  Icon.glyphMap = {};
+  return { Ionicons: Icon };
+});
+
 // Spoken announcements: tests look at what would have been said.
 jest.mock('expo-speech', () => ({ speak: jest.fn(), stop: jest.fn() }));
 

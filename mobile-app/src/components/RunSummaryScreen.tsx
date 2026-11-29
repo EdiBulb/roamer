@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState, useEffect } from 'react';
 import { Alert, Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MapboxGL from '@rnmapbox/maps';
@@ -71,6 +72,7 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, totalSeconds, unit
   const stoppedSeconds = Math.max(0, (totalSeconds ?? elapsedSeconds) - elapsedSeconds);
   const showStopped = stoppedSeconds >= MIN_STOPPED_TO_SHOW_S;
   const runNameRef = useRef(defaultRunName());
+  const nameInputRef = useRef<TextInput>(null);
   // Bumped to show a better default name once the day's earlier runs have been looked at.
   const [nameKey, setNameKey] = useState(0);
   const nameEditedRef = useRef(false);
@@ -194,18 +196,32 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, totalSeconds, unit
       {/* Header */}
       <View style={[styles.header, { paddingTop: insets.top + 24 }]}>
         <Text style={styles.headerLabel}>Run Complete 🎉</Text>
-        <TextInput
-          key={nameKey}
-          style={styles.nameInput}
-          defaultValue={runNameRef.current}
-          onChangeText={(t) => { runNameRef.current = t; nameEditedRef.current = true; }}
-          returnKeyType="done"
-          selectTextOnFocus
-          placeholder="Run name"
-          editable={!saved}
-          maxLength={40}
-          testID="run-name-input"
-        />
+        {/* The name is a text field, but nothing about plain text says so — the pencil and the
+            box around it do. */}
+        <TouchableOpacity
+          style={[styles.nameBox, saved && styles.nameBoxSaved]}
+          onPress={() => nameInputRef.current?.focus()}
+          activeOpacity={0.8}
+          disabled={saved}
+          accessibilityLabel="Rename this run"
+          testID="rename-run-button"
+        >
+          <TextInput
+            ref={nameInputRef}
+            key={nameKey}
+            style={styles.nameInput}
+            defaultValue={runNameRef.current}
+            onChangeText={(t) => { runNameRef.current = t; nameEditedRef.current = true; }}
+            returnKeyType="done"
+            selectTextOnFocus
+            placeholder="Run name"
+            editable={!saved}
+            maxLength={40}
+            testID="run-name-input"
+          />
+          {!saved && <Ionicons name="pencil" size={18} color="#047857" />}
+        </TouchableOpacity>
+        {!saved && <Text style={styles.renameHint}>Tap to rename</Text>}
         <Text style={styles.dateLabel}>
           {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
         </Text>
@@ -413,16 +429,28 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   headerLabel: { fontSize: 14, color: '#757575', fontWeight: '600', letterSpacing: 0.5 },
+  nameBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1.5,
+    borderColor: '#A7F3D0',
+    backgroundColor: '#ECFDF5',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    maxWidth: '90%',
+  },
+  nameBoxSaved: { borderColor: 'transparent', backgroundColor: 'transparent' },
   nameInput: {
     fontSize: 20,
     fontWeight: '700',
     color: '#1A1A1A',
-    borderBottomWidth: 2,
-    borderBottomColor: '#10B981',
-    paddingVertical: 4,
-    minWidth: 200,
+    paddingVertical: 8,
+    minWidth: 160,
+    flexShrink: 1,
     textAlign: 'center',
   },
+  renameHint: { fontSize: 12, color: '#047857', fontWeight: '600', marginTop: -2 },
   dateLabel: { fontSize: 13, color: '#757575' },
   notice: { fontSize: 12, color: '#8D6E00', backgroundColor: '#FFF8E1', borderRadius: 8, paddingVertical: 6, paddingHorizontal: 10, textAlign: 'center', overflow: 'hidden' },
   heroSection: {
