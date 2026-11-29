@@ -290,6 +290,23 @@ export async function getTotalColoredSegmentCount(): Promise<number> {
   return allIds.size;
 }
 
+// Works an area's painted streets out again from the saved routes of all its runs, on the
+// streets it has now, and rewrites what each run's record says it painted. Used after runs
+// are added from a backup: their sample numbers may belong to a different copy of the
+// streets, and the order of the runs decides which one completed which street.
+export async function repaintArea(areaId: string): Promise<void> {
+  const current = (await loadAreas()).find((a) => a.id === areaId);
+  if (!current) return;
+  const runs = (await loadRunHistory()).filter((r) => r.areaId === areaId);
+  const painted = await repaintFromRuns(current.segments, current.center, runs);
+  await updateArea(areaId, (a) => {
+    const next: Area = { ...a, coloredSegmentIds: painted.coloredSegmentIds, coverage: painted.coverage };
+    next.conquered = isConquered(next);
+    return next;
+  });
+  for (const run of runs) await patchRunRecord(run.id, painted.perRun.get(run.id)!);
+}
+
 // Works the area out again from the runs that are left — after a run is deleted, the streets
 // only it had covered go back to unpainted, and the conquered flag comes down if the area
 // drops under the mark (otherwise the map would keep showing a flag on an area that no

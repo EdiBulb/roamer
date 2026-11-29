@@ -37,6 +37,7 @@ import {
   clearPendingRun,
 } from '../services/bgTracking';
 import { discardGpsLog } from '../services/gpsLog';
+import { restoreFromBackup } from '../components/restoreFlow';
 
 const COLLAPSED_VISIBLE = 90;
 const CARD_COLLAPSED_VISIBLE = 80;
@@ -847,6 +848,20 @@ export function RunScreen() {
               >
                 <Text style={styles.hintButtonText}>＋  Create your first area</Text>
               </TouchableOpacity>
+              <TouchableOpacity
+                onPress={async () => {
+                  if (!(await restoreFromBackup())) return;
+                  const loaded = await loadAreas();
+                  setAreas(loaded);
+                  if (loaded[0]) selectArea(loaded[0]);
+                  refreshHistory();
+                }}
+                activeOpacity={0.6}
+                style={styles.restoreLink}
+                testID="restore-backup-link"
+              >
+                <Text style={styles.restoreLinkText}>New phone? Restore a backup</Text>
+              </TouchableOpacity>
             </View>
           )}
           {displayLocation && activeArea && outsideActiveArea && (
@@ -1013,6 +1028,8 @@ const styles = StyleSheet.create({
   hintBox: { width: '100%', backgroundColor: '#ECFDF5', borderRadius: 14, padding: 14, gap: 10 },
   hintText: { fontSize: 14, color: '#065F46', lineHeight: 20, textAlign: 'center' },
   hintButton: { backgroundColor: '#0D1B2A', borderRadius: 12, paddingVertical: 12, alignItems: 'center' },
+  restoreLink: { alignSelf: 'center', paddingVertical: 4, paddingHorizontal: 8 },
+  restoreLinkText: { fontSize: 13, fontWeight: '700', color: '#047857' },
   hintButtonText: { color: '#fff', fontSize: 15, fontWeight: '700' },
   hintInline: { fontSize: 13, color: '#8D6E00', textAlign: 'center', lineHeight: 18 },
   gpsLine: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: -4 },

@@ -5,6 +5,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RunCard } from '../components/RunCard';
 import { RunDetailModal } from '../components/RunDetailModal';
 import { useRunHistory } from '../hooks/useRunHistory';
+import { SettingsButton } from '../components/SettingsButton';
+import { restoreFromBackup } from '../components/restoreFlow';
 import { useSettings } from '../hooks/useSettings';
 import { Area, RunRecord } from '../types';
 import { recalculateAreaColoredSegments, loadAreas } from '../services/areaStorage';
@@ -23,10 +25,12 @@ export function HomeScreen() {
     ? history.filter(r => r.areaId === selectedAreaId)
     : history;
 
-  useFocusEffect(useCallback(() => {
+  // Runs and their areas, read again (on returning to the tab, or after a restore).
+  const reload = useCallback(() => {
     refresh();
     loadAreas().then(setAreas);
-  }, [refresh]));
+  }, [refresh]);
+  useFocusEffect(reload);
 
   // The selected area can disappear (deleted, merged, or its last run removed). Fall back to
   // "All" instead of leaving a filter active that no chip shows.
@@ -64,7 +68,11 @@ export function HomeScreen() {
   return (
     <View style={styles.container}>
       <View style={[styles.header, { paddingTop: insets.top + 24 }]}>
-        <Text style={styles.title}>History</Text>
+        <View style={styles.headerTop}>
+          <Text style={styles.title}>History</Text>
+          {/* Settings sit on both list tabs, where people look for them first. */}
+          <SettingsButton onDataRestored={reload} testID="history-settings-button" />
+        </View>
         {/* Always says what this tab is, also before the first run. */}
         <Text style={styles.subtitle} testID="discoveries-subtitle">
           {history.length > 0
@@ -116,6 +124,12 @@ export function HomeScreen() {
               <Text style={styles.emptyButtonText}>Go to Run</Text>
             </TouchableOpacity>
           )}
+          {!selectedAreaId && (
+            // Someone on a new phone looks here first for their old runs.
+            <TouchableOpacity onPress={async () => { if (await restoreFromBackup()) reload(); }} activeOpacity={0.6} style={styles.restoreLink} testID="empty-restore-button">
+              <Text style={styles.restoreLinkText}>New phone? Restore a backup</Text>
+            </TouchableOpacity>
+          )}
         </View>
       ) : (
         <FlatList
@@ -158,6 +172,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#F0F0F0',
   },
+  restoreLink: { marginTop: 14, paddingVertical: 8, paddingHorizontal: 12 },
+  restoreLinkText: { fontSize: 14, fontWeight: '700', color: '#047857' },
+  headerTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   title: { fontSize: 28, fontWeight: '800', color: '#1A1A1A' },
   subtitle: { fontSize: 14, color: '#757575', marginTop: 4 },
   filterBar: { backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: '#F0F0F0' },

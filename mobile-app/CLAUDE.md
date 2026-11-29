@@ -50,6 +50,7 @@ scripts/         # 기기 점검 스크립트 (GPS 재현, 색칠 정확도, 성
 | `fileStore.ts` | JSON 파일 읽기/쓰기 헬퍼 (임시 파일에 쓰고 바꿔치기 → 쓰는 도중 앱이 죽어도 기존 파일 보존) |
 | `bgTracking.ts` | `runTracker`를 폰에 연결: 위치 수신(두 경로), 상태 저장(AsyncStorage), 달리기 시계(전체 시간·달린 시간), 음성 안내 시점, 끊긴 달리기·저장 전 기록 복구 |
 | `routeClassifier.ts` | 기록 요약 화면에서 경로를 새 길/다시 달린 길/Area 밖으로 분류 |
+| `backup.ts` | 백업과 복원: 모든 기록·Area를 JSON 파일 하나로 만들어 공유하고(`exportBackup`), 고른 파일을 더함(`importBackup` — 같은 id는 건너뛰고 아무것도 지우지 않음, 기록이 더해진 Area는 `repaintArea`로 다시 계산). GPS 로그·도로 캐시는 넣지 않음. 백업 형식을 바꾸면 `BACKUP_VERSION`을 올리고 이전 버전도 읽을 것 |
 | `badges.ts` | 뱃지: 저장된 달리기가 칠한 길이의 합(`paintedM`) 기준, 1·10·30·75·150·300km |
 
 ## 보안 규칙 (절대 어기지 말 것)
@@ -102,6 +103,7 @@ npx eas-cli build --platform android --profile preview --non-interactive       #
 - **달리기 복구**: RunScreen이 열릴 때 ① 추적이 아직 살아 있으면 달리던 화면을 그대로 복원 ② 추적도 죽었으면 마지막 위치까지의 기록으로 요약 화면 ③ 저장 전 요약에서 꺼졌으면 그 요약을 복원
 - **달리기 종료 시 주의**: 종료를 시작하면 `mirrorTrackerRef`를 먼저 꺼서 2초 폴링을 멈춘다. 안 그러면 비워진 저장소를 읽어 거리가 0으로 덮어쓰인다
 - **백그라운드 추적**: 백그라운드 태스크는 별도 JS 환경에서 돌기 때문에 상태를 AsyncStorage(`@roamer/bg_*` 키)로 주고받는다. RunScreen은 2초마다 그 값을 읽어 화면을 갱신한다.
+- **사용자 데이터는 폰에만 있다** (서버 없음). 지키는 방법은 안드로이드 자동 백업(`allowBackup: true`, 구글 드라이브, 앱당 25MB, 보장 안 됨)과 설정의 백업/복원 파일. 로그인 + 클라우드 동기화는 베타 확대·스토어 출시 전에 검토하기로 함 (구글 로그인만으로는 데이터가 지켜지지 않고 서버 저장이 함께 필요)
 - **기록 유실 방지**: 러닝 종료 시 먼저 pending run으로 저장 → 앱이 죽어도 다음 실행 때 복구
 - **저장 위치**: 기록은 `<documents>/runs/<id>.json`, Area는 `<documents>/areas/<id>.json`. AsyncStorage는 안드로이드에서 항목당 2MB·전체 6MB 제한이 있어서 큰 데이터는 파일로 저장한다. 각 모듈은 메모리 캐시를 두고, 모든 쓰기는 그 모듈을 통해서만 한다.
 - **Android Auto Backup** 켜져 있음 (`allowBackup: true`)
