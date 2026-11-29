@@ -112,6 +112,24 @@ function buildHtml(topInset: number, bottomInset: number): string {
     gap: 18px;
     pointer-events: none;
   }
+  #nav {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    pointer-events: none;
+  }
+  #next-btn {
+    pointer-events: all;
+    border: 1.5px solid rgba(16,185,129,.55);
+    background: transparent;
+    color: #6ee7b7;
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 15px;
+    font-weight: 700;
+    padding: 10px 20px;
+    border-radius: 14px;
+  }
   #dots {
     display: flex;
     align-items: center;
@@ -237,7 +255,7 @@ function buildHtml(topInset: number, bottomInset: number): string {
     </div>
     <div class="text-section">
       <div class="slide-title">Draw your territory</div>
-      <div class="slide-body">In the Journey tab, open My Areas and tap Create New Area. Then tap the map to draw the area you want to conquer.</div>
+      <div class="slide-body">In the Run tab, open My Areas and tap Create New Area. Then tap the map to draw the area you want to conquer.</div>
     </div>
   </div>
 
@@ -273,7 +291,7 @@ function buildHtml(topInset: number, bottomInset: number): string {
           <!-- painted streets badge -->
           <rect x="92" y="296" width="144" height="28" rx="14" fill="#0b1725" fill-opacity=".85" stroke="#10b981" stroke-opacity=".5" stroke-width="1"/>
           <circle cx="110" cy="310" r="5" fill="#10b981"/>
-          <text x="124" y="315" font-family="'Space Grotesk',sans-serif" font-weight="600" font-size="13" fill="#6ee7b7">+3 streets painted</text>
+          <text x="124" y="315" font-family="'Space Grotesk',sans-serif" font-weight="600" font-size="13" fill="#6ee7b7">+420 m painted</text>
         </svg>
       </div>
     </div>
@@ -299,7 +317,7 @@ function buildHtml(topInset: number, bottomInset: number): string {
           <polyline points="70,165 120,158 175,163 240,152" fill="none" stroke="#10b981" stroke-width="8" stroke-opacity=".14" stroke-linecap="round" stroke-linejoin="round"/>
           <polyline points="70,165 120,158 175,163 240,152" fill="none" stroke="#10b981" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
           <!-- area label -->
-          <text x="47" y="255" font-family="'Space Grotesk',sans-serif" font-weight="600" font-size="10" letter-spacing="2.5" fill="#3d5468">MY AREA</text>
+          <text x="47" y="255" font-family="'Space Grotesk',sans-serif" font-weight="600" font-size="10" letter-spacing="2.5" fill="#3d5468">SUNDAY RUN</text>
           <!-- distance big -->
           <text x="47" y="295" font-family="'Space Grotesk',sans-serif" font-weight="700" font-size="44" fill="#f6f9fc" letter-spacing="-1">5.2</text>
           <text x="116" y="295" font-family="'Manrope',sans-serif" font-weight="500" font-size="17" fill="#93a4b8"> km</text>
@@ -313,7 +331,7 @@ function buildHtml(topInset: number, bottomInset: number): string {
           <!-- progress bar -->
           <rect x="47" y="360" width="230" height="5" rx="3" fill="#1c2e3e"/>
           <rect x="47" y="360" width="138" height="5" rx="3" fill="#10b981"/>
-          <text x="47" y="378" font-family="'Manrope',sans-serif" font-size="11" fill="#3d5468">60% of area explored</text>
+          <text x="47" y="378" font-family="'Manrope',sans-serif" font-size="11" fill="#3d5468">60% of your area explored</text>
           <!-- buttons -->
           <rect x="47" y="390" width="106" height="32" rx="11" fill="#10b981"/>
           <text x="100" y="410" text-anchor="middle" font-family="'Space Grotesk',sans-serif" font-weight="700" font-size="13" fill="#0D1B2A">💾  Save</text>
@@ -418,7 +436,7 @@ function buildHtml(topInset: number, bottomInset: number): string {
     </div>
     <div class="text-section">
       <div class="slide-title">Track your journey</div>
-      <div class="slide-body">Discoveries keeps your run history. Trail shows your streak, monthly totals and badges.</div>
+      <div class="slide-body">History keeps every run. Stats shows your streak, monthly totals and badges.</div>
     </div>
   </div>
 
@@ -426,13 +444,17 @@ function buildHtml(topInset: number, bottomInset: number): string {
 
 <!-- Fixed bottom -->
 <div id="bottom">
-  <div id="dots">
-    <div class="dot active"></div>
-    <div class="dot"></div>
-    <div class="dot"></div>
-    <div class="dot"></div>
-    <div class="dot"></div>
-    <div class="dot"></div>
+  <div id="nav">
+    <div id="dots">
+      <div class="dot active"></div>
+      <div class="dot"></div>
+      <div class="dot"></div>
+      <div class="dot"></div>
+      <div class="dot"></div>
+      <div class="dot"></div>
+    </div>
+    <!-- Swiping is not the only way on: not everyone tries it. -->
+    <button id="next-btn" onclick="goNext()">Next &nbsp;→</button>
   </div>
   <button id="cta-btn" onclick="doComplete()">Start Exploring &nbsp;→</button>
 </div>
@@ -442,7 +464,7 @@ const slider = document.getElementById('slider');
 const allDots = document.querySelectorAll('.dot');
 const skipBtn = document.getElementById('skip-btn');
 const ctaBtn  = document.getElementById('cta-btn');
-const dotsEl  = document.getElementById('dots');
+const dotsEl  = document.getElementById('nav');
 const TOTAL   = 6;
 
 function updateUI() {
@@ -455,6 +477,11 @@ function updateUI() {
 }
 
 slider.addEventListener('scroll', updateUI, { passive: true });
+
+function goNext() {
+  const idx = Math.round(slider.scrollLeft / window.innerWidth);
+  slider.scrollTo({ left: Math.min(TOTAL - 1, idx + 1) * window.innerWidth, behavior: 'smooth' });
+}
 
 function doSkip()     { window.ReactNativeWebView && window.ReactNativeWebView.postMessage('finish'); }
 function doComplete() { window.ReactNativeWebView && window.ReactNativeWebView.postMessage('finish'); }

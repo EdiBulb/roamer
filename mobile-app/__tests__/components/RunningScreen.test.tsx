@@ -99,3 +99,27 @@ describe('RunningScreen', () => {
     expect(screen.getByTestId('stat-pace')).toHaveTextContent('--:--');
   });
 });
+
+describe('what the running screen says while nothing new is painted', () => {
+  const props = {
+    coveredKm: 0, elapsedSeconds: 30, isPaused: false, units: 'km' as const, areaName: 'City Centre',
+    paintedM: 0, completedCount: 0, onPause: jest.fn(), onResume: jest.fn(), onFinish: jest.fn(),
+  };
+
+  it('says what to do instead of "0 m of new street painted"', async () => {
+    await render(<RunningScreen {...props} />);
+    expect(screen.getByTestId('painted-count')).toHaveTextContent(/Grey streets are new/);
+    expect(screen.queryByText(/^0 m/)).toBeNull();
+  });
+
+  it("shows the area's progress next to its name", async () => {
+    await render(<RunningScreen {...props} areaPercent="5.9%" />);
+    expect(screen.getByTestId('area-percent')).toHaveTextContent('5.9%');
+  });
+
+  it('labels the big pace figure as the current pace', async () => {
+    await render(<RunningScreen {...props} currentSpeedMps={3} />);
+    expect(screen.getByText('pace now')).toBeTruthy();
+    expect(screen.getByTestId('stat-current-pace')).toHaveTextContent('05:35');
+  });
+});

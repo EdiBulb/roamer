@@ -69,3 +69,17 @@ export function formatStreetLength(metres: number, units: Units): string {
   if (metres < 1000) return `${Math.round(metres)} m`;
   return `${(metres / 1000).toFixed(2)} km`;
 }
+
+// "Saturday Evening Run". `taken` holds the names already used, so a second evening run that
+// day becomes "Saturday Evening Run 2" — a list of identical names is hard to tell apart.
+export function defaultRunName(now: Date = new Date(), taken: string[] = []): string {
+  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const day = days[now.getDay()];
+  const hour = now.getHours();
+  const period = hour < 5 ? 'Night' : hour < 12 ? 'Morning' : hour < 17 ? 'Afternoon' : hour < 21 ? 'Evening' : 'Night';
+  const base = `${day} ${period} Run`;
+  if (!taken.includes(base)) return base;
+  let n = 2;
+  while (taken.includes(`${base} ${n}`)) n++;
+  return `${base} ${n}`;
+}

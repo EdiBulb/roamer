@@ -19,6 +19,9 @@ interface UseLocationResult {
   // true when the problem is the location permission (as opposed to GPS being unavailable),
   // so the screen can offer a way into the system settings.
   permissionDenied: boolean;
+  // Location is allowed, but only "Approximate" (Android 12+). Positions are then a few hundred
+  // metres to kilometres off: enough for a map, useless for telling which street you are on.
+  approximateOnly: boolean;
   retry: () => void;
 }
 
@@ -30,6 +33,7 @@ export function useLocation(): UseLocationResult {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [permissionDenied, setPermissionDenied] = useState(false);
+  const [approximateOnly, setApproximateOnly] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
@@ -44,8 +48,10 @@ export function useLocation(): UseLocationResult {
       setLoading(true);
       setError(null);
       try {
-        const { status } = await Location.requestForegroundPermissionsAsync();
+        const permission = await Location.requestForegroundPermissionsAsync();
+        const { status } = permission;
         if (cancelled) return;
+        setApproximateOnly(status === 'granted' && permission.android?.accuracy === 'coarse');
         if (status !== 'granted') {
           setPermissionDenied(true);
           setError('Roamer needs your location to show the map and track your runs.');
@@ -97,12 +103,12 @@ export function useLocation(): UseLocationResult {
 
   // The user may fix the permission (or turn Location on) in system settings and come back.
   useEffect(() => {
-    if (!error) return;
+    if (!error && !approximateOnly) return;
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') retry();
     });
     return () => sub.remove();
-  }, [error, retry]);
+  }, [error, approximateOnly, retry]);
 
-  return { location, accuracy, clockLagMs, isLive, loading, error, permissionDenied, retry };
+  return { location, accuracy, clockLagMs, isLive, loading, error, permissionDenied, approximateOnly, retry };
 }

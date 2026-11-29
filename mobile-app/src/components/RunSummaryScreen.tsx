@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, useEffect } from 'react';
 import { Alert, Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -12,7 +12,7 @@ import { badgeDescription, getNewlyEarnedBadges, totalPaintedKm } from '../servi
 import { coverTrace, streetsOfArea } from '../services/matching';
 import { applyRunPaint } from '../services/areaStorage';
 import { classifyRouteCoordinates } from '../services/routeClassifier';
-import { Units, distanceUnitLong, formatDistance, formatDuration, formatPace, formatStreetLength, paceUnit } from '../utils/format';
+import { Units, distanceUnitLong, formatDistance, formatDuration, formatPace, formatStreetLength, paceUnit, defaultRunName } from '../utils/format';
 import { formatPercent, planRunPaint } from '../utils/stats';
 import { splitAtGaps } from '../utils/geo';
 import { ShareCardModal } from './ShareCardModal';
@@ -37,15 +37,6 @@ interface Props {
   runCoverage?: CoverageMap;
   // Shown under the title when the run was brought back after the app was closed mid-run.
   notice?: string | null;
-}
-
-function defaultRunName(): string {
-  const now = new Date();
-  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  const day = days[now.getDay()];
-  const hour = now.getHours();
-  const period = hour < 12 ? 'Morning' : hour < 17 ? 'Afternoon' : 'Evening';
-  return `${day} ${period} Run`;
 }
 
 function getBoundingBox(coordinates: Coordinate[]) {
@@ -80,6 +71,23 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, totalSeconds, unit
   const stoppedSeconds = Math.max(0, (totalSeconds ?? elapsedSeconds) - elapsedSeconds);
   const showStopped = stoppedSeconds >= MIN_STOPPED_TO_SHOW_S;
   const runNameRef = useRef(defaultRunName());
+  // Bumped to show a better default name once the day's earlier runs have been looked at.
+  const [nameKey, setNameKey] = useState(0);
+  const nameEditedRef = useRef(false);
+  useEffect(() => {
+    let cancelled = false;
+    loadRunHistory().then((runs) => {
+      if (cancelled || nameEditedRef.current) return;
+      const today = new Date().toDateString();
+      const taken = runs.filter((r) => new Date(r.date).toDateString() === today).map((r) => r.name);
+      const name = defaultRunName(new Date(), taken);
+      if (name !== runNameRef.current) {
+        runNameRef.current = name;
+        setNameKey((k) => k + 1);
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const [newBadges, setNewBadges] = useState<Badge[]>([]);
@@ -187,9 +195,10 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, totalSeconds, unit
       <View style={[styles.header, { paddingTop: insets.top + 24 }]}>
         <Text style={styles.headerLabel}>Run Complete 🎉</Text>
         <TextInput
+          key={nameKey}
           style={styles.nameInput}
           defaultValue={runNameRef.current}
-          onChangeText={(t) => { runNameRef.current = t; }}
+          onChangeText={(t) => { runNameRef.current = t; nameEditedRef.current = true; }}
           returnKeyType="done"
           selectTextOnFocus
           placeholder="Run name"
@@ -273,7 +282,7 @@ export function RunSummaryScreen({ coveredKm, elapsedSeconds, totalSeconds, unit
           />
           {plainRouteGeoJSON && (
             <MapboxGL.ShapeSource id="summary-route" shape={plainRouteGeoJSON}>
-              <MapboxGL.LineLayer id="summary-line" style={{ lineColor: '#4CAF50', lineWidth: 4, lineJoin: 'round', lineCap: 'round' }} />
+              <MapboxGL.LineLayer id="summary-line" style={{ lineColor: '#10B981', lineWidth: 4, lineJoin: 'round', lineCap: 'round' }} />
             </MapboxGL.ShapeSource>
           )}
           {outsideGeoJSON && (
@@ -409,7 +418,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#1A1A1A',
     borderBottomWidth: 2,
-    borderBottomColor: '#4CAF50',
+    borderBottomColor: '#10B981',
     paddingVertical: 4,
     minWidth: 200,
     textAlign: 'center',
@@ -437,7 +446,7 @@ const styles = StyleSheet.create({
   statLabel: { fontSize: 12, color: '#757575', letterSpacing: 0.5 },
   stoppedNote: { fontSize: 12, color: '#757575', textAlign: 'center', marginTop: 6 },
   progressCard: {
-    backgroundColor: '#E8F5E9',
+    backgroundColor: '#ECFDF5',
     marginHorizontal: 16,
     marginTop: 12,
     borderRadius: 12,
@@ -446,10 +455,10 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   progressTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
-  progressArea: { flex: 1, fontSize: 15, fontWeight: '700', color: '#1B5E20' },
-  progressPct: { fontSize: 15, fontWeight: '800', color: '#1B5E20' },
-  progressTrack: { flexDirection: 'row', height: 6, borderRadius: 3, backgroundColor: '#C8E6C9', overflow: 'hidden' },
-  progressBefore: { height: 6, backgroundColor: '#4CAF50' },
+  progressArea: { flex: 1, fontSize: 15, fontWeight: '700', color: '#065F46' },
+  progressPct: { fontSize: 15, fontWeight: '800', color: '#065F46' },
+  progressTrack: { flexDirection: 'row', height: 6, borderRadius: 3, backgroundColor: '#A7F3D0', overflow: 'hidden' },
+  progressBefore: { height: 6, backgroundColor: '#10B981' },
   progressGain: { height: 6, backgroundColor: COLOR_NEW },
   progressText: { fontSize: 14, fontWeight: '600', color: COLOR_OVERLAP },
   mapContainer: { height: 240, marginTop: 12, marginHorizontal: 16, borderRadius: 16, overflow: 'hidden' },
@@ -469,12 +478,12 @@ const styles = StyleSheet.create({
   legendText: { fontSize: 11, fontWeight: '600', color: '#1A1A1A' },
   unsavedActions: { marginHorizontal: 24 },
   saveButton: {
-    backgroundColor: '#4CAF50',
+    backgroundColor: '#10B981',
     paddingVertical: 16,
     borderRadius: 28,
     alignItems: 'center',
   },
-  saveButtonBusy: { backgroundColor: '#A5D6A7' },
+  saveButtonBusy: { backgroundColor: '#6EE7B7' },
   saveButtonText: { color: '#fff', fontSize: 16, fontWeight: '700' },
   discardButton: { alignItems: 'center', paddingVertical: 12 },
   discardText: { fontSize: 14, fontWeight: '600', color: '#C62828' },
@@ -486,7 +495,7 @@ const styles = StyleSheet.create({
   },
   doneButton: {
     flex: 1,
-    backgroundColor: '#4CAF50',
+    backgroundColor: '#10B981',
     paddingVertical: 16,
     borderRadius: 28,
     alignItems: 'center',
@@ -524,7 +533,7 @@ const styles = StyleSheet.create({
   badgeName: { fontSize: 17, fontWeight: '700', color: '#1A1A1A' },
   badgeDesc: { fontSize: 13, color: '#757575', marginTop: 2 },
   modalButton: {
-    backgroundColor: '#4CAF50',
+    backgroundColor: '#10B981',
     borderRadius: 20,
     paddingVertical: 14,
     paddingHorizontal: 48,

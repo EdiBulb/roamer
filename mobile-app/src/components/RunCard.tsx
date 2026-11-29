@@ -42,7 +42,7 @@ export function buildStaticMapUrl(coordinates: (Coordinate & { gap?: boolean })[
   if (stretches.length === 0) return null;
   const total = stretches.reduce((n, s) => n + s.length, 0);
   const lines = stretches.map((s) => `[${coordsToStr(sampleCoords(s, Math.max(2, Math.round((50 * s.length) / total))))}]`);
-  const routeGeoJSON = `{"type":"Feature","properties":{"stroke":"#4CAF50","stroke-width":3},"geometry":{"type":"MultiLineString","coordinates":[${lines.join(',')}]}}`;
+  const routeGeoJSON = `{"type":"Feature","properties":{"stroke":"#10B981","stroke-width":3},"geometry":{"type":"MultiLineString","coordinates":[${lines.join(',')}]}}`;
   return `https://api.mapbox.com/styles/v1/mapbox/streets-v12/static/geojson(${encodeURIComponent(routeGeoJSON)})/auto/400x220@2x?padding=40&access_token=${MAPBOX_TOKEN}`;
 }
 
@@ -51,7 +51,7 @@ export function RunCard({ record, units, areaName, onPress }: Props) {
   const streets = record.coloredSegmentIds?.length ?? 0;
   // Runs saved by older versions only know how many streets they completed.
   const paintedLabel = record.paintedM !== undefined
-    ? (record.paintedM >= 1 ? `+${formatStreetLength(record.paintedM, units)}` : null)
+    ? (record.paintedM >= 1 ? `+${formatStreetLength(record.paintedM, units)} new` : null)
     : (streets > 0 ? `${streets} street${streets !== 1 ? 's' : ''}` : null);
 
   return (
@@ -104,7 +104,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     marginHorizontal: 16,
     marginBottom: 14,
-    backgroundColor: '#C8E6C9',
+    backgroundColor: '#A7F3D0',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.12,

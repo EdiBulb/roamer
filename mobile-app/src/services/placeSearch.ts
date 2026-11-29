@@ -77,3 +77,33 @@ export async function searchPlaces(query: string, near: Coordinate | null): Prom
   if (!response.ok) throw new Error(`Place search failed: HTTP ${response.status}`);
   return parsePlaces(await response.json());
 }
+
+// ── A name for a new area ─────────────────────────────────────────────────────
+// The neighbourhood (or suburb, or town) at the middle of a new area, offered as its name so
+// the user can just tap Create. Reverse geocoding: the area's centre goes to Mapbox.
+
+export function buildNearbyNameUrl(at: Coordinate, token: string): string {
+  return 'https://api.mapbox.com/search/geocode/v6/reverse?' + [
+    `longitude=${at.longitude.toFixed(5)}`,
+    `latitude=${at.latitude.toFixed(5)}`,
+    'types=neighborhood,locality,place',
+    'limit=1',
+    `access_token=${token}`,
+  ].join('&');
+}
+
+// null when there is no name to offer (nothing found, offline, slow) — the field stays empty.
+export async function nearbyPlaceName(at: Coordinate): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout>;
+  try {
+    const response = await Promise.race([
+      fetch(buildNearbyNameUrl(at, MAPBOX_TOKEN)),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timed out')), 5000); }),
+    ]).finally(() => clearTimeout(timer));
+    if (!response.ok) return null;
+    const name = parsePlaces(await response.json())[0]?.name;
+    return name ? name.slice(0, 30) : null;
+  } catch {
+    return null;
+  }
+}

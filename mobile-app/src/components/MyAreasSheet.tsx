@@ -7,6 +7,10 @@ import {
 } from '../services/areaStorage';
 import { MergeLoadingWebView } from './MergeLoadingWebView';
 import { COLOR_NEW } from '../constants';
+
+// The area you are running in. Green like the painted streets: it is "yours", not a warning.
+const ACTIVE = '#047857';
+const ACTIVE_BG = '#ECFDF5';
 import { areaPercent, areaProgress, formatPercent, isConquered as isAreaConquered } from '../utils/stats';
 import { distanceUnit, formatDistance } from '../utils/format';
 import { useSettings } from '../hooks/useSettings';
@@ -30,7 +34,7 @@ interface Props {
 const ALL_LEVELS = [
   { label: 'Wanderer',        emoji: '🚶', color: '#9E9E9E', min: 0  },
   { label: 'Scout',           emoji: '🔍', color: '#FF9800', min: 10 },
-  { label: 'Explorer',        emoji: '🌿', color: '#4CAF50', min: 30 },
+  { label: 'Explorer',        emoji: '🌿', color: '#10B981', min: 30 },
   { label: 'Pathfinder',      emoji: '🧭', color: '#2196F3', min: 60 },
   { label: 'Cartographer',    emoji: '🗺️', color: '#9C27B0', min: 90 },
   { label: 'Master Explorer', emoji: '👑', color: '#FFD700', min: 100 },
@@ -280,13 +284,25 @@ export function MyAreasSheet({
                       {isSelected && <Text style={styles.checkmark}>✓</Text>}
                       {isActive && !mergeMode && !isSelected && <View style={styles.activeDot} />}
                     </View>
+                    {!mergeMode && (
+                      // The same card as holding the area down — holding is not something people find.
+                      <TouchableOpacity
+                        style={styles.editBtn}
+                        onPress={() => handleLongPress(area)}
+                        hitSlop={{ top: 12, bottom: 12, left: 8, right: 8 }}
+                        accessibilityLabel={`Edit ${area.name}`}
+                        testID="area-edit-button"
+                      >
+                        <Text style={styles.editBtnText}>⋯</Text>
+                      </TouchableOpacity>
+                    )}
                   </TouchableOpacity>
                 );
               })
             )}
           </ScrollView>
 
-          <Text style={styles.hint}>{mergeMode || areas.length === 0 ? '' : 'Hold an area to rename it, update its streets, or delete it'}</Text>
+          <Text style={styles.hint}>{mergeMode || areas.length === 0 ? '' : 'Tap an area to run in it · ⋯ to rename, update or delete it'}</Text>
 
           {!mergeMode && (
             <TouchableOpacity style={styles.createBtn} onPress={() => { onClose(); onCreateNew(); }} activeOpacity={0.8} testID="create-area-button">
@@ -471,7 +487,7 @@ export function MyAreasSheet({
               <View style={styles.dataSection}>
                 {updating ? (
                   <View style={styles.updatingRow} testID="area-updating">
-                    <ActivityIndicator color={COLOR_NEW} />
+                    <ActivityIndicator color={ACTIVE} />
                     <Text style={styles.updatingText}>Fetching the latest streets and working out your progress again. This can take up to a minute…</Text>
                   </View>
                 ) : (
@@ -557,22 +573,22 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   areaCardActive: {
-    backgroundColor: '#FFF3E0',
+    backgroundColor: ACTIVE_BG,
     borderWidth: 1.5,
-    borderColor: COLOR_NEW,
+    borderColor: ACTIVE,
   },
   areaCardSelected: {
     backgroundColor: '#FFF3E0',
     borderWidth: 2,
-    borderColor: '#4CAF50',
+    borderColor: '#10B981',
   },
   areaCardDimmed: { opacity: 0.35 },
-  areaNameSelected: { color: '#4CAF50' },
-  areaPctSelected: { color: '#4CAF50' },
-  checkmark: { fontSize: 16, color: '#4CAF50', fontWeight: '800' },
+  areaNameSelected: { color: '#10B981' },
+  areaPctSelected: { color: '#10B981' },
+  checkmark: { fontSize: 16, color: '#10B981', fontWeight: '800' },
   areaCardLeft: { flex: 1, gap: 4 },
   areaName: { fontSize: 16, fontWeight: '700', color: '#1A1A1A' },
-  areaNameActive: { color: COLOR_NEW },
+  areaNameActive: { color: ACTIVE },
   areaMeta: { fontSize: 12, color: '#757575' },
   levelChip: {
     alignSelf: 'flex-start',
@@ -584,17 +600,19 @@ const styles = StyleSheet.create({
   },
   levelChipText: { fontSize: 12, fontWeight: '700' },
   areaCardRight: { alignItems: 'center', gap: 4, marginLeft: 12 },
+  editBtn: { marginLeft: 6, paddingHorizontal: 6, paddingVertical: 4, alignSelf: 'center' },
+  editBtnText: { fontSize: 22, fontWeight: '800', color: '#9E9E9E', lineHeight: 24 },
   areaPct: { fontSize: 18, fontWeight: '800', color: '#757575' },
-  areaPctActive: { color: COLOR_NEW },
+  areaPctActive: { color: ACTIVE },
   activeDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: COLOR_NEW,
+    backgroundColor: ACTIVE,
   },
   createBtn: {
     marginTop: 12,
-    backgroundColor: '#1A1A1A',
+    backgroundColor: '#0D1B2A',
     borderRadius: 16,
     paddingVertical: 15,
     alignItems: 'center',
@@ -636,7 +654,7 @@ const styles = StyleSheet.create({
   currentBadge: { fontSize: 11, fontWeight: '800', letterSpacing: 0.5 },
   levelModalClose: {
     marginTop: 12,
-    backgroundColor: '#1A1A1A',
+    backgroundColor: '#0D1B2A',
     borderRadius: 14,
     paddingVertical: 13,
     alignItems: 'center',
@@ -660,7 +678,7 @@ const styles = StyleSheet.create({
   renameTitle: { fontSize: 18, fontWeight: '800', color: '#1A1A1A' },
   renameInput: {
     borderWidth: 1.5,
-    borderColor: COLOR_NEW,
+    borderColor: '#BDBDBD',
     borderRadius: 12,
     paddingVertical: 12,
     paddingHorizontal: 16,
@@ -680,10 +698,10 @@ const styles = StyleSheet.create({
     flex: 2,
     paddingVertical: 13,
     borderRadius: 12,
-    backgroundColor: COLOR_NEW,
+    backgroundColor: '#0D1B2A',
     alignItems: 'center',
   },
-  renameSaveBtnDisabled: { backgroundColor: '#FFCDD2' },
+  renameSaveBtnDisabled: { backgroundColor: '#BDBDBD' },
   renameSaveText: { fontSize: 15, fontWeight: '700', color: '#fff' },
   renameDeleteBtn: {
     paddingVertical: 13,

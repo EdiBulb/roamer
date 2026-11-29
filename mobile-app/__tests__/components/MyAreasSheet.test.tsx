@@ -82,6 +82,13 @@ async function openEditCard(p = props()) {
 }
 
 describe('the area list', () => {
+  it('has a visible button that opens the edit card (holding the area down still works too)', async () => {
+    await render(<MyAreasSheet {...props()} />);
+    await fireEvent.press(screen.getByTestId('area-edit-button'));
+    expect(screen.getByTestId('update-streets-button')).toBeTruthy();
+    expect(screen.getByTestId('edit-boundary-button')).toBeTruthy();
+  });
+
   it('shows how much street is painted, in kilometres', async () => {
     await render(<MyAreasSheet {...props()} />);
     expect(screen.getByText('0.2 of 0.4 km of streets')).toBeTruthy();

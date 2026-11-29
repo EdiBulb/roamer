@@ -137,8 +137,8 @@ describe('run details', () => {
     await render(<RunDetailModal record={makeRun({ date: '2026-10-03T07:30:00.000Z' })} units="km" area={area} {...detailHandlers} />);
     await fireEvent.press(screen.getByTestId('share-run-button'));
     // The card is about that run: its own date and what it added, not "today".
-    expect(screen.getByText(/5\.0 km this run · October 3, 2026/)).toBeTruthy();
-    expect(screen.getByText('+400 m this run')).toBeTruthy();
+    expect(screen.getByText(/5\.0 km run · October 3, 2026/)).toBeTruthy();
+    expect(screen.getByText('+400 m new')).toBeTruthy();
     expect(screen.queryByText(/today/i)).toBeNull();
   });
 
@@ -164,11 +164,11 @@ describe('share card', () => {
       <ShareCardModal visible onClose={jest.fn()} area={before} todayColoredIds={['road']} runCoverage={makeRun().coverage} coveredKm={5} units="km" />,
     );
     expect(screen.getByText('TODAY')).toBeTruthy();
-    expect(screen.getByText(/\+4\d\d m today/)).toBeTruthy();
+    expect(screen.getByText(/\+4\d\d m new/)).toBeTruthy();
   });
 });
 
-describe('Trail', () => {
+describe('Stats', () => {
   const storage = () => require('../../src/services/storage') as typeof import('../../src/services/storage');
 
   // A day of this month that is not today, so that it is on screen and has no run.

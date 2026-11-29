@@ -18,6 +18,7 @@ import { MyAreasSheet } from '../components/MyAreasSheet';
 import { loadAreas, mergeAreas } from '../services/areaStorage';
 import { isPointInPolygon } from '../utils/geo';
 import { areaProgress, formatPercent, planRunPaint } from '../utils/stats';
+import { formatStreetLength } from '../utils/format';
 import { GpsSignal } from '../services/gpsFilter';
 import {
   BgState,
@@ -108,7 +109,7 @@ export function RunScreen() {
 
   const {
     location, accuracy: locationAccuracy, clockLagMs: locationClockLagMs, isLive: locationIsLive,
-    loading: locationLoading, error: locationError, permissionDenied, retry: retryLocation,
+    loading: locationLoading, error: locationError, permissionDenied, approximateOnly, retry: retryLocation,
   } = useLocation();
 
   // ── Privacy state ──
@@ -225,6 +226,15 @@ export function RunScreen() {
   })).current;
 
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
+  // Still no position after a while: say what usually helps instead of spinning forever.
+  const [slowGps, setSlowGps] = useState(false);
+  const waitingForFirstFix = locationLoading && !location;
+  useEffect(() => {
+    if (!waitingForFirstFix) { setSlowGps(false); return; }
+    const timer = setTimeout(() => setSlowGps(true), 15_000);
+    return () => clearTimeout(timer);
+  }, [waitingForFirstFix]);
   // Start to finish with standing still included (elapsedSeconds leaves that out under auto-pause).
   const [totalSeconds, setTotalSeconds] = useState(0);
 
@@ -287,6 +297,15 @@ export function RunScreen() {
 
   async function handleStartRun() {
     if (starting) return;
+    if (approximateOnly) {
+      const choice = await ask(
+        'Turn on precise location',
+        "Roamer only has your approximate location, which can be hundreds of metres off — it can't tell which streets you run. In Settings → Permissions → Location, turn on \"Use precise location\".",
+        ['Not now', 'Open Settings'],
+      );
+      if (choice === 'Open Settings') Linking.openSettings();
+      return;
+    }
     // Without a first GPS fix there is nothing to anchor the run to.
     if (!location) {
       if (permissionDenied) {
@@ -410,13 +429,21 @@ export function RunScreen() {
   // storage first, so it survives the app being closed before the user taps Save.
   async function showSummary(state: BgState, areaId: string | null, notice: string | null) {
     mirrorTrackerRef.current = false;
-    if (state.gpsTrace.length === 0) {
+    // Nothing to show: no usable position at all, or the runner never got anywhere (started by
+    // mistake, or GPS never settled). A summary of 0.00 km with a Save button only invites saving junk.
+    const wentNowhere = state.coveredKm < 0.02;
+    if (state.gpsTrace.length === 0 || wentNowhere) {
       // The phone never produced a position good enough to use.
       await clearBgState();
       await discardGpsLog();
       setIsRunning(false);
       setIsPaused(false);
-      Alert.alert('Nothing was recorded', "GPS didn't get a usable position during this run, so there is nothing to save.");
+      Alert.alert(
+        'Nothing was recorded',
+        state.gpsTrace.length === 0
+          ? "GPS didn't get a usable position during this run, so there is nothing to save."
+          : "You didn't move far enough for a run to be saved.",
+      );
       return;
     }
     setGpsTrace(state.gpsTrace);
@@ -550,8 +577,10 @@ export function RunScreen() {
 
   const displayLocation = simulatedLocation ?? location;
   // Metres of street the run in progress has added to the area so far.
-  const runPaintedM = isRunning && activeArea ? planRunPaint(activeArea, liveCoverage).paintedM : 0;
+  const runPlan = isRunning && activeArea ? planRunPaint(activeArea, liveCoverage) : null;
+  const runPaintedM = runPlan?.paintedM ?? 0;
   const privacyOn = privacyHideLocation || privacyHideLabels || privacyShowAreaBadges;
+  const activeAreaProgress = activeArea ? areaProgress(activeArea) : null;
   // What the Start button would get right now: a fresh position, and how exact the phone says it is.
   const gpsReady = locationIsLive && (locationAccuracy == null || locationAccuracy <= 35);
   const gpsLine = !locationIsLive
@@ -570,8 +599,20 @@ export function RunScreen() {
       <View style={styles.mapArea}>
         {locationLoading && !displayLocation && (
           <View style={styles.centered}>
-            <ActivityIndicator size="large" color="#4CAF50" />
+            <ActivityIndicator size="large" color="#10B981" />
             <Text style={styles.loadingText}>Getting your location...</Text>
+            {(slowGps || approximateOnly) && (
+              <Text style={styles.loadingHint} testID="slow-gps-hint">
+                {approximateOnly
+                  ? 'Roamer has only your approximate location. Turn on "Use precise location" in Settings.'
+                  : 'This is taking a while. Check that Location is on — GPS finds you fastest outdoors, away from tall buildings.'}
+              </Text>
+            )}
+            {approximateOnly && (
+              <TouchableOpacity style={styles.errorButton} onPress={() => Linking.openSettings()} activeOpacity={0.8}>
+                <Text style={styles.errorButtonText}>Open Settings</Text>
+              </TouchableOpacity>
+            )}
           </View>
         )}
         {locationError && !displayLocation && (
@@ -617,11 +658,6 @@ export function RunScreen() {
             testID="my-areas-button"
           >
             <Text style={styles.areaBtnText}>My Areas</Text>
-            {activeArea && (
-              <Text style={styles.areaBtnSub} numberOfLines={1}>
-                {activeArea.name} · {formatPercent(areaProgress(activeArea).fraction)} explored
-              </Text>
-            )}
           </TouchableOpacity>
         )}
 
@@ -635,21 +671,21 @@ export function RunScreen() {
 
               <View style={styles.privacyRow}>
                 <Text style={styles.privacyLabel}>📍  Hide my location</Text>
-                <Switch value={privacyHideLocation} onValueChange={setPrivacyHideLocation} trackColor={{ true: '#4CAF50' }} />
+                <Switch value={privacyHideLocation} onValueChange={setPrivacyHideLocation} trackColor={{ true: '#10B981' }} />
               </View>
 
               <View style={styles.privacyDivider} />
 
               <View style={styles.privacyRow}>
                 <Text style={styles.privacyLabel}>🗺  Hide map labels</Text>
-                <Switch value={privacyHideLabels} onValueChange={setPrivacyHideLabels} trackColor={{ true: '#4CAF50' }} />
+                <Switch value={privacyHideLabels} onValueChange={setPrivacyHideLabels} trackColor={{ true: '#10B981' }} />
               </View>
 
               <View style={styles.privacyDivider} />
 
               <View style={styles.privacyRow}>
                 <Text style={styles.privacyLabel}>🚩  Show area names</Text>
-                <Switch value={privacyShowAreaBadges} onValueChange={setPrivacyShowAreaBadges} trackColor={{ true: '#4CAF50' }} />
+                <Switch value={privacyShowAreaBadges} onValueChange={setPrivacyShowAreaBadges} trackColor={{ true: '#10B981' }} />
               </View>
             </Pressable>
           </Pressable>
@@ -732,6 +768,7 @@ export function RunScreen() {
             units={settings.units}
             areaName={activeArea?.name ?? null}
             paintedM={runPaintedM}
+            areaPercent={runPlan ? formatPercent(runPlan.after.fraction) : null}
             completedCount={liveColoredIds.size}
             currentSpeedMps={currentSpeedMps}
             isStill={isStill}
@@ -752,8 +789,32 @@ export function RunScreen() {
         >
           <View style={styles.cardHandle} />
           <View style={styles.cardHeader}>
-            <View style={styles.cardHeaderSpacer} />
-            <Text style={styles.appTitle}>Roamer</Text>
+            {/* The area this run will paint, and how far along it is. Tapping it changes area. */}
+            {activeArea ? (
+              <TouchableOpacity
+                style={styles.activeArea}
+                onPress={() => setShowMyAreas(true)}
+                activeOpacity={0.7}
+                // Also what the UI tests look for: "<name> · <percent> explored".
+                accessibilityLabel={`${activeArea.name} · ${formatPercent(activeAreaProgress!.fraction)} explored — tap to change area`}
+                testID="active-area-card"
+              >
+                <View style={styles.activeAreaTop}>
+                  <Text style={styles.activeAreaName} numberOfLines={1}>{activeArea.conquered ? '🚩 ' : ''}{activeArea.name}</Text>
+                  <Text style={styles.activeAreaChange}>Change ›</Text>
+                </View>
+                <Text style={styles.activeAreaMeta} numberOfLines={1}>
+                  {formatPercent(activeAreaProgress!.fraction)} explored · {formatStreetLength(activeAreaProgress!.paintedM, settings.units)} of {formatStreetLength(activeAreaProgress!.totalM, settings.units)}
+                </Text>
+                <View style={styles.activeAreaBar}>
+                  <View style={[styles.activeAreaFill, { width: `${Math.min(100, activeAreaProgress!.fraction * 100)}%` }]} />
+                  {/* 80% conquers the area */}
+                  <View style={styles.activeAreaGoal} />
+                </View>
+              </TouchableOpacity>
+            ) : (
+              <Text style={styles.noAreaTitle}>{areas.length === 0 ? 'No area yet' : 'Pick an area'}</Text>
+            )}
             {displayLocation ? (
               <TouchableOpacity
                 style={[styles.privacyBtn, privacyOn && styles.privacyBtnActive]}
@@ -794,9 +855,16 @@ export function RunScreen() {
             </Text>
           )}
 
-          {displayLocation && (
+          {displayLocation && approximateOnly && (
+            <TouchableOpacity style={styles.preciseBox} onPress={() => Linking.openSettings()} activeOpacity={0.8} testID="precise-location-hint">
+              <Text style={styles.preciseText}>
+                Precise location is off, so Roamer can't tell which streets you run. <Text style={styles.preciseLink}>Turn it on in Settings</Text>
+              </Text>
+            </TouchableOpacity>
+          )}
+          {displayLocation && !approximateOnly && (
             <View style={styles.gpsLine} testID="gps-status">
-              <View style={[styles.gpsLineDot, { backgroundColor: gpsReady ? '#43A047' : '#F9A825' }]} />
+              <View style={[styles.gpsLineDot, { backgroundColor: gpsReady ? '#059669' : '#F9A825' }]} />
               <Text style={styles.gpsLineText}>{gpsLine}</Text>
             </View>
           )}
@@ -856,7 +924,7 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   areaBtnText: { fontSize: 14, fontWeight: '700', color: '#1A1A1A' },
-  areaBtnSub: { fontSize: 11, color: '#2E7D32', fontWeight: '600', marginTop: 2 },
+  areaBtnSub: { fontSize: 11, color: '#047857', fontWeight: '600', marginTop: 2 },
   privacyBtn: {
     backgroundColor: '#F5F5F5',
     borderRadius: 12,
@@ -889,12 +957,16 @@ const styles = StyleSheet.create({
   privacyDivider: { height: 1, backgroundColor: '#F0F0F0', marginVertical: 6 },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, paddingHorizontal: 32 },
   loadingText: { fontSize: 14, color: '#666' },
+  loadingHint: { fontSize: 13, color: '#757575', textAlign: 'center', lineHeight: 19 },
+  preciseBox: { width: '100%', backgroundColor: '#FFF3E0', borderRadius: 12, padding: 12 },
+  preciseText: { fontSize: 13, color: '#8D4A00', lineHeight: 19, textAlign: 'center' },
+  preciseLink: { fontWeight: '700', textDecorationLine: 'underline' },
   errorTitle: { fontSize: 18, fontWeight: '700', color: '#1A1A1A', textAlign: 'center' },
   errorText: { fontSize: 14, color: '#666', textAlign: 'center', lineHeight: 20 },
-  errorButton: { marginTop: 4, backgroundColor: '#4CAF50', borderRadius: 24, paddingVertical: 12, paddingHorizontal: 28 },
+  errorButton: { marginTop: 4, backgroundColor: '#10B981', borderRadius: 24, paddingVertical: 12, paddingHorizontal: 28 },
   errorButtonText: { color: '#fff', fontSize: 15, fontWeight: '700' },
   errorRetry: { paddingVertical: 8, paddingHorizontal: 16 },
-  errorRetryText: { color: '#2E7D32', fontSize: 14, fontWeight: '600' },
+  errorRetryText: { color: '#047857', fontSize: 14, fontWeight: '600' },
   card: {
     position: 'absolute',
     bottom: 0,
@@ -925,13 +997,22 @@ const styles = StyleSheet.create({
   cardHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 4,
+    width: '100%',
+    marginBottom: 2,
   },
   cardHeaderSpacer: { width: 40 },
-  appTitle: { flex: 1, fontSize: 22, fontWeight: 'bold', color: '#1A1A1A', textAlign: 'center' },
-  hintBox: { width: '100%', backgroundColor: '#F1F8E9', borderRadius: 14, padding: 14, gap: 10 },
-  hintText: { fontSize: 14, color: '#33691E', lineHeight: 20, textAlign: 'center' },
-  hintButton: { backgroundColor: '#1A1A1A', borderRadius: 12, paddingVertical: 12, alignItems: 'center' },
+  activeArea: { flex: 1, marginRight: 12, gap: 4 },
+  activeAreaTop: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 },
+  activeAreaName: { flexShrink: 1, fontSize: 20, fontWeight: '800', color: '#1A1A1A' },
+  activeAreaChange: { fontSize: 13, fontWeight: '700', color: '#047857' },
+  activeAreaMeta: { fontSize: 12, color: '#616161' },
+  activeAreaBar: { height: 6, borderRadius: 3, backgroundColor: '#E5E7EB', overflow: 'hidden', marginTop: 2 },
+  activeAreaFill: { height: 6, backgroundColor: '#10B981' },
+  activeAreaGoal: { position: 'absolute', left: '80%', top: 0, bottom: 0, width: 2, backgroundColor: '#0D1B2A55' },
+  noAreaTitle: { flex: 1, fontSize: 18, fontWeight: '800', color: '#1A1A1A' },
+  hintBox: { width: '100%', backgroundColor: '#ECFDF5', borderRadius: 14, padding: 14, gap: 10 },
+  hintText: { fontSize: 14, color: '#065F46', lineHeight: 20, textAlign: 'center' },
+  hintButton: { backgroundColor: '#0D1B2A', borderRadius: 12, paddingVertical: 12, alignItems: 'center' },
   hintButtonText: { color: '#fff', fontSize: 15, fontWeight: '700' },
   hintInline: { fontSize: 13, color: '#8D6E00', textAlign: 'center', lineHeight: 18 },
   gpsLine: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: -4 },
@@ -949,7 +1030,7 @@ const styles = StyleSheet.create({
   countdownCancel: { marginTop: 28, paddingVertical: 12, paddingHorizontal: 28, borderRadius: 24, borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.5)' },
   countdownCancelText: { color: '#fff', fontSize: 15, fontWeight: '700' },
   startRunButton: {
-    backgroundColor: '#4CAF50',
+    backgroundColor: '#10B981',
     paddingVertical: 16,
     borderRadius: 28,
     alignItems: 'center',

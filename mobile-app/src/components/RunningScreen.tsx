@@ -15,6 +15,8 @@ interface Props {
   // Ignored when there is no area.
   paintedM?: number;
   completedCount?: number;
+  // The area's progress with this run included, e.g. "5.9%".
+  areaPercent?: string | null;
   // Speed over the last few seconds of movement, m/s — null when there is none to show.
   currentSpeedMps?: number | null;
   // Auto-pause has stopped the clock because the runner is standing still.
@@ -28,14 +30,14 @@ interface Props {
 // What the runner is told when the signal is too poor to record properly. Nothing is said
 // while it is good or merely fair — the dot's colour is enough.
 const GPS_LOOK: Record<GpsSignal, { color: string; label: string; warning: string | null }> = {
-  good: { color: '#43A047', label: 'GPS good', warning: null },
+  good: { color: '#059669', label: 'GPS good', warning: null },
   fair: { color: '#F9A825', label: 'GPS fair', warning: null },
   weak: { color: '#EF6C00', label: 'GPS weak', warning: 'Weak GPS — this stretch may not be recorded' },
   lost: { color: '#C62828', label: 'No GPS', warning: 'No GPS signal — recording picks up again when it returns' },
 };
 
 export function RunningScreen({
-  coveredKm, elapsedSeconds, isPaused, units, areaName, paintedM = 0, completedCount = 0,
+  coveredKm, elapsedSeconds, isPaused, units, areaName, paintedM = 0, completedCount = 0, areaPercent = null,
   currentSpeedMps = null, isStill = false, gps = 'good', onPause, onResume, onFinish,
 }: Props) {
   const [showFinishModal, setShowFinishModal] = useState(false);
@@ -46,12 +48,18 @@ export function RunningScreen({
       {/* Always visible when collapsed */}
       <View style={styles.sheetHeader}>
         <View style={styles.dragHandle} />
-        <Text style={styles.areaName} numberOfLines={1}>{areaName ?? 'Free run'}</Text>
-        {areaName ? (
+        <View style={styles.areaRow}>
+          <Text style={styles.areaName} numberOfLines={1}>{areaName ?? 'Free run'}</Text>
+          {areaName && areaPercent ? <Text style={styles.areaPercent} testID="area-percent">{areaPercent}</Text> : null}
+        </View>
+        {areaName && paintedM >= 1 ? (
           <Text style={styles.painted} testID="painted-count">
             {formatStreetLength(paintedM, units)} of new street painted
             {completedCount > 0 ? ` · ${completedCount} street${completedCount !== 1 ? 's' : ''} completed` : ''}
           </Text>
+        ) : areaName ? (
+          // Nothing new yet: at the start, or on streets already painted. Say what to do rather than "0 m".
+          <Text style={styles.paintedMuted} testID="painted-count">Grey streets are new — run one to paint it</Text>
         ) : (
           <Text style={styles.paintedMuted}>No area selected — streets are not painted</Text>
         )}
@@ -70,7 +78,7 @@ export function RunningScreen({
       )}
       {!isPaused && isStill && (
         <View style={styles.pausedBanner} testID="auto-paused-banner">
-          <Text style={styles.pausedText}>⏸  Auto-paused — standing still</Text>
+          <Text style={styles.pausedText}>{coveredKm < 0.01 ? '⏱  The clock starts when you start moving' : '⏸  Auto-paused — standing still'}</Text>
         </View>
       )}
       {!isPaused && gpsLook.warning && (
@@ -92,11 +100,11 @@ export function RunningScreen({
         <View style={styles.statDividerV} />
         <View style={styles.statThird}>
           <Text style={styles.statValue} testID="stat-current-pace">{formatPaceOfSpeed(isStill ? null : currentSpeedMps, units)}</Text>
-          <Text style={styles.statLabel}>{paceUnit(units)}</Text>
+          <Text style={styles.statLabel}>pace now</Text>
         </View>
       </View>
       <Text style={styles.avgPace}>
-        Average pace <Text style={styles.avgPaceValue} testID="stat-pace">{formatPace(coveredKm, elapsedSeconds, units)}</Text>
+        Average pace <Text style={styles.avgPaceValue} testID="stat-pace">{formatPace(coveredKm, elapsedSeconds, units)}</Text>{' '}<Text>{paceUnit(units)}</Text>
       </Text>
 
       {isPaused ? (
@@ -184,7 +192,9 @@ const styles = StyleSheet.create({
     color: '#1A1A1A',
     letterSpacing: 0.3,
   },
-  painted: { fontSize: 13, fontWeight: '600', color: '#2E7D32' },
+  areaRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, maxWidth: '100%' },
+  areaPercent: { fontSize: 14, fontWeight: '700', color: '#047857' },
+  painted: { fontSize: 13, fontWeight: '600', color: '#047857' },
   paintedMuted: { fontSize: 12, color: '#757575' },
   gpsRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
   gpsDot: { width: 8, height: 8, borderRadius: 4 },
@@ -234,7 +244,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   pauseButton: {
-    backgroundColor: '#1A1A2E',
+    backgroundColor: '#0D1B2A',
     paddingVertical: 14,
     borderRadius: 28,
     alignItems: 'center',
@@ -290,7 +300,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   modalKeepButton: {
-    backgroundColor: '#4CAF50',
+    backgroundColor: '#10B981',
     paddingVertical: 14,
     borderRadius: 28,
     alignItems: 'center',

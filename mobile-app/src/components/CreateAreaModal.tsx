@@ -8,7 +8,7 @@ import MapboxGL from '@rnmapbox/maps';
 import { Coordinate, Area, RoadSegment } from '../types';
 import { fetchSegmentsInPolygon } from '../services/overpassApi';
 import { NoStreetsError, rebuildArea, saveArea } from '../services/areaStorage';
-import { MIN_QUERY_LENGTH, Place, searchPlaces } from '../services/placeSearch';
+import { MIN_QUERY_LENGTH, Place, nearbyPlaceName, searchPlaces } from '../services/placeSearch';
 import { MAPBOX_TOKEN, COLOR_NEW, COLOR_EXPLORED } from '../constants';
 import { polygonAreaKm2 } from '../utils/geo';
 
@@ -72,6 +72,30 @@ export function CreateAreaModal({ visible, location, existingAreas, editArea, on
   const [step, setStep] = useState<Step>('draw');
   const [vertices, setVertices] = useState<Coordinate[]>([]);
   const [name, setName] = useState('');
+  // Whether the user has typed in the name field (a suggested name never overwrites theirs).
+  const nameTypedRef = useRef(false);
+
+  // On to naming: offer the neighbourhood's name, so creating an area can be one tap.
+  function goToNaming() {
+    setStep('name');
+    if (nameTypedRef.current || name.trim() !== '' || vertices.length < 3) return;
+    const middle = {
+      latitude: vertices.reduce((sum, v) => sum + v.latitude, 0) / vertices.length,
+      longitude: vertices.reduce((sum, v) => sum + v.longitude, 0) / vertices.length,
+    };
+    nearbyPlaceName(middle).then((suggested) => {
+      if (suggested && !nameTypedRef.current) setName((current) => (current.trim() === '' ? uniqueName(suggested) : current));
+    });
+  }
+
+  // "Mount Eden", or "Mount Eden 2" when an area already has that name.
+  function uniqueName(base: string): string {
+    const taken = new Set((existingAreas ?? []).map((a) => a.name));
+    if (!taken.has(base)) return base;
+    let n = 2;
+    while (taken.has(`${base} ${n}`)) n++;
+    return `${base} ${n}`;
+  }
   const [fetchStatus, setFetchStatus] = useState<'idle' | 'loading' | 'error'>('idle');
   const cameraRef = useRef<MapboxGL.Camera>(null);
   const mapRef = useRef<MapboxGL.MapView>(null);
@@ -241,6 +265,7 @@ export function CreateAreaModal({ visible, location, existingAreas, editArea, on
     setStep('draw');
     setVertices([]);
     setName('');
+    nameTypedRef.current = false;
     setFetchStatus('idle');
     clearSearch();
   }
@@ -292,7 +317,7 @@ export function CreateAreaModal({ visible, location, existingAreas, editArea, on
       return;
     }
     // A new area is named next; an edited one keeps its name and is saved straight away.
-    const next = editing ? confirmBoundaryUpdate : () => setStep('name');
+    const next = editing ? confirmBoundaryUpdate : goToNaming;
     if (areaKm2 > WARN_AREA_KM2) {
       Alert.alert('Big area', `This area is ${areaKm2.toFixed(1)} km². Big areas take longer to load and a lot of running to conquer.`, [
         { text: 'Make it smaller', style: 'cancel' },
@@ -468,7 +493,7 @@ export function CreateAreaModal({ visible, location, existingAreas, editArea, on
               <MapboxGL.ShapeSource id="area-fill-src" shape={fillGeoJSON}>
                 <MapboxGL.FillLayer
                   id="area-fill"
-                  style={{ fillColor: '#4CAF50', fillOpacity: 0.15 }}
+                  style={{ fillColor: '#10B981', fillOpacity: 0.15 }}
                 />
               </MapboxGL.ShapeSource>
             )}
@@ -478,7 +503,7 @@ export function CreateAreaModal({ visible, location, existingAreas, editArea, on
               <MapboxGL.ShapeSource id="area-outline-src" shape={outlineGeoJSON}>
                 <MapboxGL.LineLayer
                   id="area-outline"
-                  style={{ lineColor: '#4CAF50', lineWidth: 2.5, lineDasharray: [4, 2] }}
+                  style={{ lineColor: '#10B981', lineWidth: 2.5, lineDasharray: [4, 2] }}
                 />
               </MapboxGL.ShapeSource>
             )}
@@ -622,7 +647,7 @@ export function CreateAreaModal({ visible, location, existingAreas, editArea, on
               placeholder="e.g. My Neighbourhood"
               placeholderTextColor="#BDBDBD"
               value={name}
-              onChangeText={setName}
+              onChangeText={(text) => { nameTypedRef.current = true; setName(text); }}
               maxLength={30}
               autoFocus
               returnKeyType="done"
@@ -692,9 +717,9 @@ export function CreateAreaModal({ visible, location, existingAreas, editArea, on
           {/* Radar rings */}
           <View style={styles.radarContainer}>
             {([
-              { anim: ring1Anim, color: '#4CAF50' },
-              { anim: ring2Anim, color: '#4CAF50' },
-              { anim: ring3Anim, color: '#A5D6A7' },
+              { anim: ring1Anim, color: '#10B981' },
+              { anim: ring2Anim, color: '#10B981' },
+              { anim: ring3Anim, color: '#6EE7B7' },
             ] as const).map(({ anim, color }, i) => (
               <Animated.View
                 key={i}
@@ -818,7 +843,7 @@ const styles = StyleSheet.create({
     flex: 1.5,
     paddingVertical: 14,
     borderRadius: 14,
-    backgroundColor: '#4CAF50',
+    backgroundColor: '#10B981',
     alignItems: 'center',
   },
   btnDisabled: { opacity: 0.35 },
@@ -830,7 +855,7 @@ const styles = StyleSheet.create({
     width: 18,
     height: 18,
     borderRadius: 9,
-    backgroundColor: '#4CAF50',
+    backgroundColor: '#10B981',
     borderWidth: 2,
     borderColor: '#fff',
   },
@@ -881,7 +906,7 @@ const styles = StyleSheet.create({
     flex: 2,
     paddingVertical: 14,
     borderRadius: 14,
-    backgroundColor: '#4CAF50',
+    backgroundColor: '#10B981',
     alignItems: 'center',
   },
   createBtnDisabled: { backgroundColor: COLOR_EXPLORED },
@@ -913,10 +938,10 @@ const styles = StyleSheet.create({
     width: 64,
     height: 64,
     borderRadius: 32,
-    backgroundColor: '#4CAF50',
+    backgroundColor: '#10B981',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#4CAF50',
+    shadowColor: '#10B981',
     shadowOffset: { width: 0, height: 8 },
     shadowOpacity: 0.35,
     shadowRadius: 16,
@@ -934,11 +959,11 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderWidth: 2,
     borderStyle: 'dashed',
-    borderColor: '#4CAF50',
+    borderColor: '#10B981',
     borderRadius: 16,
     backgroundColor: 'rgba(165,214,167,0.18)',
   },
-  areaNamePillText: { fontSize: 15, fontWeight: '600', color: '#2E7D32' },
+  areaNamePillText: { fontSize: 15, fontWeight: '600', color: '#047857' },
   loadingTitle: {
     marginTop: 18,
     fontSize: 22,
@@ -959,7 +984,7 @@ const styles = StyleSheet.create({
     width: 9,
     height: 9,
     borderRadius: 5,
-    backgroundColor: '#4CAF50',
+    backgroundColor: '#10B981',
   },
   // Error overlay
   errorIcon: { fontSize: 52, marginBottom: 8 },
@@ -976,7 +1001,7 @@ const styles = StyleSheet.create({
     flex: 2,
     paddingVertical: 14,
     borderRadius: 14,
-    backgroundColor: '#4CAF50',
+    backgroundColor: '#10B981',
     alignItems: 'center',
   },
   retryText: { fontSize: 15, fontWeight: '700', color: '#fff' },

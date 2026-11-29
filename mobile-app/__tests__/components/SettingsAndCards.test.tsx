@@ -109,7 +109,7 @@ describe('RunCard', () => {
   it('shows the area and how much new street the run painted', async () => {
     await render(<RunCard record={{ ...record, paintedM: 420 }} units="km" areaName="City Centre" />);
     expect(screen.getByText(/City Centre/)).toBeTruthy();
-    expect(screen.getByText('+420 m')).toBeTruthy();
+    expect(screen.getByText('+420 m new')).toBeTruthy();
   });
 
   it('falls back to the street count for runs saved by older versions', async () => {

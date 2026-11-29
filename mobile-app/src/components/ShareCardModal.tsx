@@ -139,7 +139,7 @@ export function ShareCardModal({ visible, onClose, area, todayColoredIds, runCov
               <View style={styles.mapFade} pointerEvents="none" />
               <View style={styles.legend}>
                 <View style={styles.legendItem}>
-                  <View style={[styles.legendLine, { backgroundColor: '#4CAF50' }]} />
+                  <View style={[styles.legendLine, { backgroundColor: '#10B981' }]} />
                   <Text style={styles.legendText}>EXPLORED</Text>
                 </View>
                 <View style={styles.legendItem}>
@@ -157,13 +157,13 @@ export function ShareCardModal({ visible, onClose, area, todayColoredIds, runCov
 
                 <View style={styles.progressRow}>
                   <Text style={styles.progressLabel}>{formatPercent(after.fraction)} of area · {totalExplored} street{totalExplored !== 1 ? 's' : ''} completed</Text>
-                  {newM >= 1 && <Text style={styles.newTodayLabel}>+{formatStreetLength(newM, units)} {when}</Text>}
+                  {newM >= 1 && <Text style={styles.newTodayLabel}>+{formatStreetLength(newM, units)} new</Text>}
                 </View>
                 <View style={styles.progressBar}>
-                  <View style={{ width: `${existingPct}%`, height: 3, backgroundColor: '#4CAF50' }} />
+                  <View style={{ width: `${existingPct}%`, height: 3, backgroundColor: '#10B981' }} />
                   {todayPct > 0 && <View style={{ width: `${todayPct}%`, height: 3, backgroundColor: COLOR_NEW }} />}
                 </View>
-                <Text style={styles.dateText}>{formatDistance(coveredKm, units, 1)} {distanceUnit(units)} {when} · {dateStr}</Text>
+                <Text style={styles.dateText}>{formatDistance(coveredKm, units, 1)} {distanceUnit(units)} run · {dateStr}</Text>
               </View>
 
               <View style={styles.footer}>
@@ -230,7 +230,7 @@ const styles = StyleSheet.create({
   // Wraps: at a readable size the two labels do not always fit side by side.
   progressRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', columnGap: 8, marginTop: 8 },
   progressLabel: { fontSize: 11, color: 'rgba(255,255,255,0.6)', letterSpacing: 0.1 },
-  newTodayLabel: { fontSize: 11, color: '#4CAF50', fontWeight: '700' },
+  newTodayLabel: { fontSize: 11, color: '#10B981', fontWeight: '700' },
   progressBar: {
     flexDirection: 'row', height: 3,
     backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 2, overflow: 'hidden', marginTop: 5,
