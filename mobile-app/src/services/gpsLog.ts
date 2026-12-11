@@ -13,7 +13,12 @@ import { dataDir, writeJsonFile } from './fileStore';
 const LIVE_KEY = '@roamer/bg_gps_log';
 const KEEP_FILES = 10;
 const MAX_ENTRIES = 20000;
+// The whole log is written out each time, so it is written less often once it is long: every
+// 10 fixes for the first ten minutes or so, then once a minute. (At every 10 fixes a two-hour
+// run was rewriting half a megabyte every ten seconds.)
 const FLUSH_EVERY = 10;
+const FLUSH_EVERY_WHEN_LONG = 60;
+const LONG_FROM_ENTRIES = 600;
 
 // [seconds since the run started, latitude, longitude, accuracy in metres (or null),
 //  speed in m/s as reported by the phone (or null), decision]
@@ -71,7 +76,7 @@ export async function appendGpsLog(
     fix.speedMps == null || fix.speedMps < 0 ? null : round(fix.speedMps, 1),
     CODES[decision],
   ]);
-  if (++unsaved >= FLUSH_EVERY) await flushGpsLog();
+  if (++unsaved >= (log.fixes.length < LONG_FROM_ENTRIES ? FLUSH_EVERY : FLUSH_EVERY_WHEN_LONG)) await flushGpsLog();
 }
 
 export async function flushGpsLog(): Promise<void> {

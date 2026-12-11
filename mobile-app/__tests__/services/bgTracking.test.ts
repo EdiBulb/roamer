@@ -82,16 +82,42 @@ describe('a normal run', () => {
     expect(state.isPaused).toBe(false);
   });
 
-  it('asks the phone for a position every second, moving or not, with a visible notification', async () => {
+  it('follows the run with a fix every second, moving or not, over the direct line', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    expect(Location.watchPositionAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ timeInterval: 1000, distanceInterval: 0 }),
+      expect.any(Function),
+    );
+  });
+
+  it('starts the location task for its notification, asking it for a fix only once a minute', async () => {
     await tracking.startBackgroundTracking(town, here(0, 0));
     expect(Location.startLocationUpdatesAsync).toHaveBeenCalledWith(
       tracking.LOCATION_TASK,
       expect.objectContaining({
-        timeInterval: 1000,
-        distanceInterval: 0,
+        timeInterval: tracking.TASK_FIX_INTERVAL_MS,
         foregroundService: expect.objectContaining({ notificationTitle: expect.any(String) }),
       }),
     );
+    expect(tracking.TASK_FIX_INTERVAL_MS).toBeGreaterThanOrEqual(60_000);
+    // No holding fixes back in batches either: that is one more way for them to pile up.
+    const options = (Location.startLocationUpdatesAsync as jest.Mock).mock.calls[0][1];
+    expect(options.deferredUpdatesInterval).toBeUndefined();
+  });
+
+  it('also holds the location task to one fix per stretch of road, which survives the app being restarted', async () => {
+    // expo-location loses the time interval when it reads the task's options back after the
+    // app's process has been restarted (and falls back to two fixes a second). The distance
+    // is kept, so it has to be enough on its own.
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    const options = (Location.startLocationUpdatesAsync as jest.Mock).mock.calls[0][1];
+    expect(options.distanceInterval).toBe(tracking.TASK_FIX_DISTANCE_M);
+    // Far enough apart to keep the job small, close enough to still fire on a running track
+    // (about 175 m across): the distance is measured in a straight line from the last fix.
+    expect(tracking.TASK_FIX_DISTANCE_M).toBeGreaterThanOrEqual(100);
+    expect(tracking.TASK_FIX_DISTANCE_M).toBeLessThanOrEqual(150);
+    // Whole metres: a fraction would come back from disk as the wrong kind of number too.
+    expect(Number.isInteger(tracking.TASK_FIX_DISTANCE_M)).toBe(true);
   });
 
   it('reports failure when the OS refuses to start background tracking', async () => {
@@ -812,5 +838,279 @@ describe('fixes that arrive twice, late, or on a different clock', () => {
       expect.objectContaining({ foregroundService: expect.any(Object) }),
     );
     expect(Location.watchPositionAsync).toHaveBeenCalled();
+  });
+});
+
+describe('what Android has to hold back for the app', () => {
+  // The crash this guards against: Android hands the location task's fixes to the app in a
+  // "job", and adds every new fix to that job while it is being held back (phone dozing, job
+  // allowance used up). A job carrying more than about 500 KB cannot be delivered at all;
+  // Android then reports the app as not responding and closes it. Measured on the emulator,
+  // one fix takes about 450 bytes.
+  const BYTES_PER_FIX = 450;
+  const DELIVERABLE_BYTES = 500 * 1024;
+
+  it('stays small enough to deliver even if nothing is handed over for a twelve-hour run', () => {
+    const fixes = (12 * 3600 * 1000) / tracking.TASK_FIX_INTERVAL_MS;
+    expect(fixes * BYTES_PER_FIX).toBeLessThan(DELIVERABLE_BYTES);
+  });
+
+  it('stays small enough over a marathon even with only the distance limit left', () => {
+    // After a restart mid-run only the distance limit holds (see TASK_FIX_DISTANCE_M).
+    const fixes = 42_195 / tracking.TASK_FIX_DISTANCE_M;
+    expect(fixes * BYTES_PER_FIX).toBeLessThan(DELIVERABLE_BYTES / 2);
+  });
+
+  it('would not have been, at one fix a second, after twenty minutes', () => {
+    // The setting that shipped: this is the arithmetic of the crash.
+    expect(20 * 60 * BYTES_PER_FIX).toBeGreaterThan(DELIVERABLE_BYTES);
+  });
+});
+
+describe('keeping the run going when a line goes quiet or delivers late', () => {
+  const taskHandler = () => (require('expo-task-manager').defineTask as jest.Mock).mock.calls[0][1] as
+    (body: { data: { locations: unknown[] }; error: null }) => Promise<void>;
+  const location = (xM: number, timestamp: number) => ({
+    coords: { latitude: at(xM, 0).latitude, longitude: at(xM, 0).longitude, accuracy: 4, speed: 3 },
+    timestamp,
+  });
+
+  it('does not touch storage for a fix it has already seen', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    advance(1);
+    await tracking.processLocationUpdate(at(3, 0), { accuracy: 4, timestamp: nowMs });
+    const multiGet = jest.spyOn(AsyncStorage, 'multiGet');
+    // The same fix again (the task delivering what the direct line already did), a thousand times.
+    for (let i = 0; i < 1000; i++) await tracking.processLocationUpdate(at(3, 0), { accuracy: 4, timestamp: nowMs });
+    expect(multiGet).not.toHaveBeenCalled();
+  });
+
+  it('lets a run finish straight away after a late batch of old fixes', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    const startedAt = nowMs;
+    for (let x = 3; x <= 180; x += 3) { advance(1); await tracking.processLocationUpdate(at(x, 0), { accuracy: 4, timestamp: nowMs }); }
+    const multiGet = jest.spyOn(AsyncStorage, 'multiGet');
+    // The task now delivers the last minute again, in one go, without waiting for each.
+    const batch = Array.from({ length: 60 }, (_, i) => location((i + 1) * 3, startedAt + (i + 1) * 1000));
+    const handled = taskHandler()({ data: { locations: batch }, error: null });
+    await tracking.stopBackgroundTracking();
+    await handled;
+    expect(multiGet).not.toHaveBeenCalled();
+    expect((await tracking.readBgState()).coveredKm).toBeCloseTo(0.18, 2);
+  });
+
+  it('sets the direct line up again when it has gone quiet while the task still delivers', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    const first = await (Location.watchPositionAsync as jest.Mock).mock.results[0].value;
+    const deliver = (Location.watchPositionAsync as jest.Mock).mock.calls[0][1];
+    advance(1);
+    deliver(location(3, nowMs));
+    // The task's once-a-minute fix arrives while the direct line is fine: nothing changes.
+    advance(5);
+    await taskHandler()({ data: { locations: [location(18, nowMs)] }, error: null });
+    expect(first.remove).not.toHaveBeenCalled();
+    // A minute later the direct line has said nothing since.
+    advance(60);
+    await taskHandler()({ data: { locations: [location(200, nowMs)] }, error: null });
+    expect(first.remove).toHaveBeenCalled();
+    expect(Location.watchPositionAsync).toHaveBeenCalledTimes(2);
+    // …and the fix the task brought is used meanwhile.
+    await tracking.stopBackgroundTracking();
+    expect((await tracking.readBgState()).coveredKm).toBeGreaterThan(0.15);
+  });
+
+  it('sets up a new direct line when the runner comes back to a run the app was restarted in', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    advance(30);
+    // Android restarts the app with no screen; the task's first delivery sets up a direct
+    // line there — one that is never sent anything.
+    restartApp();
+    await taskHandler()({ data: { locations: [location(90, nowMs)] }, error: null });
+    expect(Location.watchPositionAsync).toHaveBeenCalledTimes(1);
+    const silent = await (Location.watchPositionAsync as jest.Mock).mock.results[0].value;
+    // The runner opens the app: the run screen asks for tracking to be put back in order.
+    advance(5);
+    await tracking.ensureTrackingService();
+    expect(silent.remove).toHaveBeenCalled();
+    expect(Location.watchPositionAsync).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports it when restarting the direct line keeps bringing nothing', async () => {
+    const Sentry = require('@sentry/react-native');
+    (Sentry.captureMessage as jest.Mock).mockClear();
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    for (let minute = 1; minute <= 2; minute++) {
+      advance(60);
+      await taskHandler()({ data: { locations: [location(minute * 100, nowMs)] }, error: null });
+    }
+    expect(Sentry.captureMessage).not.toHaveBeenCalled();
+    advance(60);
+    await taskHandler()({ data: { locations: [location(300, nowMs)] }, error: null });
+    expect(Sentry.captureMessage).toHaveBeenCalledTimes(1);
+    // Said once, not every minute from then on.
+    advance(60);
+    await taskHandler()({ data: { locations: [location(400, nowMs)] }, error: null });
+    expect(Sentry.captureMessage).toHaveBeenCalledTimes(1);
+    // What is sent says nothing about where the runner is.
+    expect(JSON.stringify((Sentry.captureMessage as jest.Mock).mock.calls[0])).not.toMatch(/latitude|longitude|-?\d+\.\d{4,}/);
+  });
+
+  it('does not switch the GPS back on when the task delivers after the run has ended', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    advance(60);
+    await tracking.stopBackgroundTracking();
+    advance(60);
+    await taskHandler()({ data: { locations: [location(200, nowMs)] }, error: null });
+    expect(Location.watchPositionAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a job left over from an earlier run that is delivered into a freshly opened app', async () => {
+    await taskHandler()({ data: { locations: [location(200, nowMs)] }, error: null });
+    expect(Location.watchPositionAsync).not.toHaveBeenCalled();
+    expect((await tracking.readBgState()).coveredKm).toBe(0);
+  });
+
+  it('opens the direct line itself when Android restarts the app behind the scenes mid-run', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    advance(1);
+    await tracking.processLocationUpdate(at(3, 0), { accuracy: 4, timestamp: nowMs });
+    // The app's process is closed and started again without its screen; only the task runs.
+    advance(90);
+    restartApp();
+    await taskHandler()({ data: { locations: [location(150, nowMs)] }, error: null });
+    expect(Location.watchPositionAsync).toHaveBeenCalledTimes(1);
+  });
+
+  describe('a run the phone interrupted by closing the app', () => {
+    // Running along the main street at 3 m/s, one fix a second.
+    const runFor = async (seconds: number, fromM = 0) => {
+      for (let i = 1; i <= seconds; i++) {
+        advance(1);
+        await tracking.processLocationUpdate(at(fromM + i * 3, 0), { accuracy: 4, timestamp: nowMs });
+      }
+    };
+    const standFor = async (seconds: number, xM: number) => {
+      for (let i = 1; i <= seconds; i++) {
+        advance(1);
+        await tracking.processLocationUpdate(at(xM, 0), { accuracy: 4, timestamp: nowMs });
+      }
+    };
+
+    it('is still known about after the first fix has arrived in the reopened app', async () => {
+      await tracking.startBackgroundTracking(town, here(0, 0));
+      await runFor(30);
+      // Android closes the app; the runner opens it again ten minutes later. Fixes start
+      // arriving at once — before the screen has had a chance to look.
+      advance(10 * 60);
+      restartApp();
+      await tracking.processLocationUpdate(at(150, 0), { accuracy: 4, timestamp: nowMs });
+      const state = await tracking.readBgState();
+      expect(state.lastFixAgoS).toBe(0);
+      expect(state.interruptedForS).toBeGreaterThanOrEqual(10 * 60);
+      expect(state.interruptedForS).toBeLessThanOrEqual(10 * 60 + 30);
+    });
+
+    it('is noticed when nothing at all has arrived yet', async () => {
+      await tracking.startBackgroundTracking(town, here(0, 0));
+      await runFor(30);
+      advance(10 * 60);
+      restartApp();
+      const s = (await tracking.readBgState()).interruptedForS;
+      expect(s).toBeGreaterThanOrEqual(10 * 60);
+      expect(s).toBeLessThanOrEqual(10 * 60 + 30);
+    });
+
+    it('does not count the time the runner stood still before the app was closed', async () => {
+      await tracking.startBackgroundTracking(town, here(0, 0));
+      await runFor(30);
+      await standFor(5 * 60, 90); // waiting; none of these fixes moves the run on
+      advance(3 * 60);            // …then the app is closed for three minutes
+      restartApp();
+      await tracking.processLocationUpdate(at(90, 0), { accuracy: 4, timestamp: nowMs });
+      const s = (await tracking.readBgState()).interruptedForS;
+      expect(s).toBeGreaterThanOrEqual(3 * 60);
+      expect(s).toBeLessThanOrEqual(3 * 60 + 30);
+    });
+
+    it('is not reported for a run that was only out of sight', async () => {
+      await tracking.startBackgroundTracking(town, here(0, 0));
+      await runFor(60);
+      expect((await tracking.readBgState()).interruptedForS).toBe(0);
+    });
+
+    it('is not reported for a manual pause, however long', async () => {
+      await tracking.startBackgroundTracking(town, here(0, 0));
+      await runFor(30);
+      await tracking.pauseBackgroundTracking();
+      // The app is closed during the pause and opened again a quarter of an hour later.
+      advance(15 * 60);
+      restartApp();
+      await tracking.processLocationUpdate(at(90, 0), { accuracy: 4, timestamp: nowMs });
+      expect((await tracking.readBgState()).interruptedForS).toBe(0);
+      await tracking.resumeBackgroundTracking();
+      await runFor(5, 90);
+      expect((await tracking.readBgState()).interruptedForS).toBe(0);
+    });
+
+    it('is forgotten once the run has gone on normally for a while', async () => {
+      await tracking.startBackgroundTracking(town, here(0, 0));
+      await runFor(10);
+      advance(5 * 60); // a tunnel
+      await runFor(1, 30);
+      expect((await tracking.readBgState()).interruptedForS).toBeGreaterThan(0);
+      await standFor(3 * 60, 33);
+      expect((await tracking.readBgState()).interruptedForS).toBe(0);
+    });
+
+    it('is not asked about twice once the runner has chosen to carry on', async () => {
+      await tracking.startBackgroundTracking(town, here(0, 0));
+      await runFor(30);
+      advance(10 * 60);
+      restartApp();
+      expect((await tracking.readBgState()).interruptedForS).toBeGreaterThan(0);
+      await tracking.processLocationUpdate(at(150, 0), { accuracy: 4, timestamp: nowMs });
+      await tracking.acknowledgeInterruption();
+      expect((await tracking.readBgState()).interruptedForS).toBe(0);
+    });
+
+    it('is not asked about again when the first fix arrives only after the runner has answered', async () => {
+      await tracking.startBackgroundTracking(town, here(0, 0));
+      await runFor(30);
+      advance(10 * 60);
+      restartApp();
+      expect((await tracking.readBgState()).interruptedForS).toBeGreaterThan(0);
+      await tracking.acknowledgeInterruption();
+      expect((await tracking.readBgState()).interruptedForS).toBe(0);
+      advance(2);
+      await tracking.processLocationUpdate(at(150, 0), { accuracy: 4, timestamp: nowMs });
+      expect((await tracking.readBgState()).interruptedForS).toBe(0);
+      // …and the run goes on being recorded.
+      await runFor(10, 150);
+      expect((await tracking.readBgState()).coveredKm).toBeGreaterThan(0.15);
+    });
+
+    it('starts each run with a clean slate', async () => {
+      await tracking.startBackgroundTracking(town, here(0, 0));
+      await runFor(10);
+      advance(5 * 60);
+      await runFor(1, 30);
+      await tracking.stopBackgroundTracking();
+      await tracking.clearBgState();
+      await tracking.startBackgroundTracking(town, here(0, 0));
+      expect((await tracking.readBgState()).interruptedForS).toBe(0);
+    });
+  });
+
+  it('tells the screen how long ago anything was last recorded', async () => {
+    await tracking.startBackgroundTracking(town, here(0, 0));
+    advance(1);
+    await tracking.processLocationUpdate(at(3, 0), { accuracy: 4, timestamp: nowMs });
+    expect((await tracking.readBgState()).lastFixAgoS).toBe(0);
+    // The app is closed by the phone and reopened 25 minutes later.
+    advance(25 * 60);
+    restartApp();
+    const ago = (await tracking.readBgState()).lastFixAgoS!;
+    expect(ago).toBeGreaterThanOrEqual(25 * 60);
+    expect(ago).toBeLessThanOrEqual(25 * 60 + 2);
   });
 });

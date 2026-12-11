@@ -1,5 +1,5 @@
 import { Coordinate, RoadSegment, TracePoint } from '../types';
-import { isPointInPolygon } from '../utils/geo';
+import { XY, distPointToSegment, isPointInPolygon, makeProjector } from '../utils/geo';
 
 const OVERLAP_THRESHOLD_KM = 0.035; // 35 meters
 
@@ -9,31 +9,54 @@ export interface RouteClassification {
   outsideLines: Coordinate[][];
 }
 
-// Point-to-line-segment distance (planar approximation, valid for small distances)
-function distanceToSegmentKm(pt: Coordinate, a: Coordinate, b: Coordinate): number {
-  const R = 6371;
-  const lat0 = ((a.latitude + b.latitude) / 2) * Math.PI / 180;
-  const px = (pt.longitude - a.longitude) * Math.PI / 180 * R * Math.cos(lat0);
-  const py = (pt.latitude - a.latitude) * Math.PI / 180 * R;
-  const bx = (b.longitude - a.longitude) * Math.PI / 180 * R * Math.cos(lat0);
-  const by = (b.latitude - a.latitude) * Math.PI / 180 * R;
-  const lenSq = bx * bx + by * by;
-  if (lenSq === 0) return Math.sqrt(px * px + py * py);
-  const t = Math.max(0, Math.min(1, (px * bx + py * by) / lenSq));
-  const dx = px - t * bx;
-  const dy = py - t * by;
-  return Math.sqrt(dx * dx + dy * dy);
+// ── "Is this point on a street that was already explored?" ────────────────────
+// Asked once for every point of the route when the summary opens. Comparing each point with
+// every explored street took seconds for a long run in a well-explored area — long enough,
+// right after "End Run", to look like the app had frozen. So the explored streets are laid out
+// on a grid first, and a point is only compared with the pieces of street in its own cell.
+
+const OVERLAP_THRESHOLD_M = OVERLAP_THRESHOLD_KM * 1000;
+const CELL_M = 60;
+
+interface ExploredIndex {
+  project: (c: Coordinate) => XY;
+  // Pieces of street (from → to, in metres) by grid cell. A piece is filed under every cell
+  // it comes within the threshold of.
+  cells: Map<string, number[]>;
 }
 
-function isNearExplored(pt: Coordinate, exploredSegments: RoadSegment[]): boolean {
-  return exploredSegments.some(seg => {
+function buildExploredIndex(exploredSegments: RoadSegment[], refLatitude: number): ExploredIndex {
+  const project = makeProjector(refLatitude);
+  const cells = new Map<string, number[]>();
+  for (const seg of exploredSegments) {
     for (let i = 0; i < seg.coordinates.length - 1; i++) {
-      if (distanceToSegmentKm(pt, seg.coordinates[i], seg.coordinates[i + 1]) < OVERLAP_THRESHOLD_KM) {
-        return true;
+      const a = project(seg.coordinates[i]);
+      const b = project(seg.coordinates[i + 1]);
+      const x0 = Math.floor((Math.min(a.x, b.x) - OVERLAP_THRESHOLD_M) / CELL_M);
+      const x1 = Math.floor((Math.max(a.x, b.x) + OVERLAP_THRESHOLD_M) / CELL_M);
+      const y0 = Math.floor((Math.min(a.y, b.y) - OVERLAP_THRESHOLD_M) / CELL_M);
+      const y1 = Math.floor((Math.max(a.y, b.y) + OVERLAP_THRESHOLD_M) / CELL_M);
+      for (let cx = x0; cx <= x1; cx++) {
+        for (let cy = y0; cy <= y1; cy++) {
+          const key = `${cx},${cy}`;
+          let list = cells.get(key);
+          if (!list) cells.set(key, (list = []));
+          list.push(a.x, a.y, b.x, b.y);
+        }
       }
     }
-    return false;
-  });
+  }
+  return { project, cells };
+}
+
+function isNearExplored(pt: Coordinate, index: ExploredIndex): boolean {
+  const p = index.project(pt);
+  const list = index.cells.get(`${Math.floor(p.x / CELL_M)},${Math.floor(p.y / CELL_M)}`);
+  if (!list) return false;
+  for (let i = 0; i < list.length; i += 4) {
+    if (distPointToSegment(p, { x: list[i], y: list[i + 1] }, { x: list[i + 2], y: list[i + 3] }) < OVERLAP_THRESHOLD_M) return true;
+  }
+  return false;
 }
 
 function haversineKm(a: Coordinate, b: Coordinate): number {
@@ -65,9 +88,10 @@ export function classifyRouteCoordinates(
     if (areaPolygon && areaPolygon.length >= 3) return !isPointInPolygon(pt, areaPolygon);
     return !!areaCenter && areaRadiusKm !== undefined && haversineKm(pt, areaCenter) > areaRadiusKm;
   };
+  const explored = buildExploredIndex(exploredSegments, areaCenter?.latitude ?? routeCoords[0].latitude);
   const rawTags: Tag[] = routeCoords.map(pt => {
     if (isOutside(pt)) return 'outside';
-    return isNearExplored(pt, exploredSegments) ? 'overlap' : 'new';
+    return isNearExplored(pt, explored) ? 'overlap' : 'new';
   });
 
   // Smooth out short 'new' gaps (≤3 points) flanked by 'overlap' on both sides

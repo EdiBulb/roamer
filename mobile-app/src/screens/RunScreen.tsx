@@ -1,7 +1,7 @@
 import { Alert, AppState, Animated, Image, Linking, Modal, PanResponder, PermissionsAndroid, Platform, ActivityIndicator, Pressable, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import AsyncStorageLib from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
@@ -35,8 +35,10 @@ import {
   savePendingRun,
   loadPendingRun,
   clearPendingRun,
+  acknowledgeInterruption,
 } from '../services/bgTracking';
 import { discardGpsLog } from '../services/gpsLog';
+import { note, report } from '../services/diagnostics';
 import { restoreFromBackup } from '../components/restoreFlow';
 
 const COLLAPSED_VISIBLE = 90;
@@ -77,9 +79,15 @@ export function RunScreen() {
   // ── Area state ──
   const [areas, setAreas] = useState<Area[]>([]);
   const [activeArea, setActiveArea] = useState<Area | null>(null);
-  const historyRoutes = history
-    .filter((r) => r.routeCoordinates?.length >= 2 && (!activeArea || r.areaId === activeArea.id))
-    .map((r) => r.routeCoordinates);
+  // The past routes drawn on the map. Kept from one render to the next: a new list every
+  // render made the map rebuild every past route each time anything on the screen changed.
+  const activeAreaIdForRoutes = activeArea?.id ?? null;
+  const historyRoutes = useMemo(
+    () => history
+      .filter((r) => r.routeCoordinates?.length >= 2 && (!activeAreaIdForRoutes || r.areaId === activeAreaIdForRoutes))
+      .map((r) => r.routeCoordinates),
+    [history, activeAreaIdForRoutes],
+  );
   const [showCreateArea, setShowCreateArea] = useState(false);
   // The area whose outline is being redrawn (the create-area modal doubles as the editor).
   const [boundaryEditArea, setBoundaryEditArea] = useState<Area | null>(null);
@@ -247,54 +255,51 @@ export function RunScreen() {
     if (isRunning) setRunOptions({ autoPause: settings.autoPause, voice: settings.voiceEnabled, units: settings.units });
   }, [isRunning, settings.autoPause, settings.voiceEnabled, settings.units]);
 
-  // ── Once a second, bring the screen up to date with the tracker ──
+  // ── Bring the screen up to date with the tracker ──
   // The tracker handles GPS fixes outside React (it has to keep going with the screen off),
   // so the screen reads its state rather than being told. The clock comes from there too: it
   // is worked out from the run's start time, not by counting ticks — a counter that falls
   // behind would show less time than the summary does at the end.
+  const syncFromTracker = useCallback(async () => {
+    if (!mirrorTrackerRef.current) return;
+    const state = await readBgState();
+    if (!mirrorTrackerRef.current) return;
+    const trace = state.gpsTrace;
+    if (trace.length > 0) {
+      setSimulatedLocation(trace[trace.length - 1]);
+    }
+    if (trace.length >= 2) {
+      setBearing(calcBearing(trace[trace.length - 2], trace[trace.length - 1]));
+    }
+    setCoveredKm(state.coveredKm);
+    setElapsedSeconds(state.elapsedSeconds);
+    setIsStill(state.isStill);
+    setCurrentSpeedMps(state.currentSpeedMps);
+    setGps(state.gps);
+
+    let samples = 0;
+    for (const id in state.coverage) samples += state.coverage[id].length;
+    const seen = lastSeenRef.current;
+    if (trace.length !== seen.points) setLiveTrace(trace);
+    if (samples !== seen.samples) setLiveCoverage(state.coverage);
+    if (state.coloredIds.size !== seen.streets) setLiveColoredIds(state.coloredIds);
+    lastSeenRef.current = { points: trace.length, samples, streets: state.coloredIds.size };
+  }, []);
+
+  // Once a second while the run is on screen. (Android stops an app's timers while it is off
+  // screen, so nothing is read or drawn then.) When the runner comes back the screen catches
+  // up at once instead of at the next tick.
   useEffect(() => {
     if (!isRunning) return;
-    const poll = setInterval(async () => {
-      if (!mirrorTrackerRef.current) return;
-      const state = await readBgState();
-      if (!mirrorTrackerRef.current) return;
-      const trace = state.gpsTrace;
-      if (trace.length > 0) {
-        setSimulatedLocation(trace[trace.length - 1]);
-      }
-      if (trace.length >= 2) {
-        setBearing(calcBearing(trace[trace.length - 2], trace[trace.length - 1]));
-      }
-      setCoveredKm(state.coveredKm);
-      setElapsedSeconds(state.elapsedSeconds);
-      setIsStill(state.isStill);
-      setCurrentSpeedMps(state.currentSpeedMps);
-      setGps(state.gps);
-
-      let samples = 0;
-      for (const id in state.coverage) samples += state.coverage[id].length;
-      const seen = lastSeenRef.current;
-      if (trace.length !== seen.points) setLiveTrace(trace);
-      if (samples !== seen.samples) setLiveCoverage(state.coverage);
-      if (state.coloredIds.size !== seen.streets) setLiveColoredIds(state.coloredIds);
-      lastSeenRef.current = { points: trace.length, samples, streets: state.coloredIds.size };
-    }, 1000);
-    return () => clearInterval(poll);
-  }, [isRunning]);
-
-  // ── Sync elapsed time when app returns to foreground ──
-  // Timers do not run reliably while the screen is off, so the clock is read again straight
-  // away when the user comes back instead of waiting for the next tick.
-  useEffect(() => {
-    if (!isRunning) return;
-    const sub = AppState.addEventListener('change', async (state) => {
-      if (state === 'active' && mirrorTrackerRef.current) {
-        const bgState = await readBgState();
-        if (mirrorTrackerRef.current) setElapsedSeconds(bgState.elapsedSeconds);
-      }
+    const poll = setInterval(syncFromTracker, 1000);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') syncFromTracker();
     });
-    return () => sub.remove();
-  }, [isRunning]);
+    return () => {
+      clearInterval(poll);
+      sub.remove();
+    };
+  }, [isRunning, syncFromTracker]);
 
   async function handleStartRun() {
     if (starting) return;
@@ -414,6 +419,7 @@ export function RunScreen() {
 
     mirrorTrackerRef.current = true;
     setIsRunning(true);
+    note('run started', { withArea: !!area });
   }
 
   async function handlePause() {
@@ -471,6 +477,7 @@ export function RunScreen() {
 
   async function handleFinishRun() {
     mirrorTrackerRef.current = false;
+    note('run finishing');
     await stopBackgroundTracking();
     // Read final state from AsyncStorage before clearing it
     const state = await readBgState();
@@ -497,9 +504,31 @@ export function RunScreen() {
       if (unfinished) {
         await restoreArea(unfinished.areaId);
         if (unfinished.trackingAlive) {
-          // Location updates never stopped — put the running screen back as it was.
-          ensureTrackingService();
+          // The run is still registered with Android. Usually the app was only out of sight
+          // and nothing was missed; but if Android closed the app itself, nothing was recorded
+          // from then until now. The tracker tells the two apart (see interruptedForS).
           const state = await readBgState();
+          const silentMinutes = Math.round(state.interruptedForS / 60);
+          if (state.interruptedForS > 0) {
+            report('Run interrupted: the app was closed while recording', {
+              minutesNotRecorded: silentMinutes,
+              minutesRecorded: Math.round(state.totalSeconds / 60) - silentMinutes,
+            });
+            const choice = await ask(
+              'Recording was interrupted',
+              `Your phone closed Roamer about ${silentMinutes} minute${silentMinutes !== 1 ? 's' : ''} ago, so the run since then was not recorded. If this keeps happening, set Roamer's battery use to Unrestricted in the app's settings.`,
+              ['Finish run', 'Keep recording'],
+            );
+            if (choice !== 'Keep recording') {
+              await stopBackgroundTracking();
+              const recorded = await readBgState({ untilLastFix: true });
+              await showSummary(recorded, unfinished.areaId, 'This run was cut short when your phone closed the app. This is what was recorded up to then.');
+              return;
+            }
+            await acknowledgeInterruption();
+          }
+          note('run restored: still recording', { silentSeconds: state.lastFixAgoS ?? -1 });
+          ensureTrackingService();
           if (state.gpsTrace.length > 0) setSimulatedLocation(state.gpsTrace[state.gpsTrace.length - 1]);
           setCoveredKm(state.coveredKm);
           setElapsedSeconds(state.elapsedSeconds);
@@ -513,6 +542,7 @@ export function RunScreen() {
           setIsRunning(true);
         } else {
           // Tracking stopped along with the app — all that can be done is keep what was recorded.
+          report('Run cut short: tracking had stopped when the app was reopened');
           await stopBackgroundTracking();
           const state = await readBgState({ untilLastFix: true });
           await showSummary(state, unfinished.areaId, 'This run was cut short when the app closed. This is what was recorded up to then.');

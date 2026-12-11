@@ -15,6 +15,7 @@
     "check:e2e-flows": "node scripts/check-e2e-flows.mjs",
     "check:paint": "node scripts/check-paint-accuracy.mjs",
     "check:perf": "node scripts/perf-smoke.mjs",
+    "check:job": "node scripts/check-job-payload.mjs",
     "sim:route": "node scripts/sim-route.mjs",
     "pull:gpslogs": "node scripts/pull-gps-logs.mjs",
     "replay:gpslogs": "jest __tests__/sim/replayGpsLogs.test.ts",

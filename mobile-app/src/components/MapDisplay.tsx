@@ -126,6 +126,7 @@ export function MapDisplay({
   const [arrowPos, setArrowPos] = useState<{ x: number; y: number } | null>(null);
   const [flagPositions, setFlagPositions] = useState<{ id: string; x: number; y: number; conquered: boolean }[]>([]);
   const hasSetInitialZoomRef = useRef(false);
+  const zoomUntilRef = useRef(0);
   // The camera can only be moved once the map has loaded. A run restored right after the app
   // starts would otherwise "use up" its one zoom-in before the map exists.
   const [mapReady, setMapReady] = useState(false);
@@ -185,8 +186,15 @@ export function MapDisplay({
     }
     if (followMode === 'free') return;
     if (!mapReady || !cameraRef.current) return;
-    const applyZoom = !hasSetInitialZoomRef.current;
-    hasSetInitialZoomRef.current = true;
+    // "At run start" is given a second and a half rather than a single call: the move is
+    // animated, and the next position can arrive inside that animation (it nearly always does
+    // when a run is being restored as the app opens) and would cut the zoom short, leaving
+    // the map showing half the country.
+    if (!hasSetInitialZoomRef.current) {
+      hasSetInitialZoomRef.current = true;
+      zoomUntilRef.current = Date.now() + 1500;
+    }
+    const applyZoom = Date.now() < zoomUntilRef.current;
     cameraRef.current?.setCamera({
       centerCoordinate: [location.longitude, location.latitude],
       ...(applyZoom ? { zoomLevel: 18 } : {}),

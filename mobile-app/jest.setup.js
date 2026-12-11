@@ -16,6 +16,14 @@ jest.mock('@expo/vector-icons', () => {
   return { Ionicons: Icon };
 });
 
+// Error reporting: tests look at what would have been reported.
+jest.mock('@sentry/react-native', () => ({
+  init: jest.fn(),
+  addBreadcrumb: jest.fn(),
+  captureMessage: jest.fn(),
+  wrap: (component) => component,
+}));
+
 // Spoken announcements: tests look at what would have been said.
 jest.mock('expo-speech', () => ({ speak: jest.fn(), stop: jest.fn() }));
 
@@ -29,6 +37,7 @@ jest.mock('expo-location', () => ({
   stopLocationUpdatesAsync: jest.fn(async () => {}),
   hasStartedLocationUpdatesAsync: jest.fn(async () => false),
   requestForegroundPermissionsAsync: jest.fn(async () => ({ status: 'granted', granted: true })),
+  getForegroundPermissionsAsync: jest.fn(async () => ({ status: 'granted', granted: true })),
   getBackgroundPermissionsAsync: jest.fn(async () => ({ status: 'granted', granted: true })),
   requestBackgroundPermissionsAsync: jest.fn(async () => ({ status: 'granted', granted: true })),
   getLastKnownPositionAsync: jest.fn(async () => null),

@@ -11,6 +11,7 @@ import { Fix, GpsSignal, gpsSignal } from './gpsFilter';
 import { AreaContext, TrackerState, currentSpeedMps, markPaused, markResumed, newTrackerState, trackFix } from './runTracker';
 import { appendGpsLog, flushGpsLog, startGpsLog } from './gpsLog';
 import { BACK_IN_AREA, LEFT_AREA, distanceAnnouncement, unitMetres } from './runAnnouncer';
+import { note, report } from './diagnostics';
 
 export const LOCATION_TASK = 'roamer-location-task';
 
@@ -31,6 +32,12 @@ const K = {
   state:      '@roamer/bg_state',
   // How this run is set up (auto-pause, voice, units) — see RunOptions.
   options:    '@roamer/bg_options',
+  // The time (on the fixes' clock) of the last fix handled, written every half minute or so.
+  // The state above is only written when a fix counts, so after a restart it can be minutes
+  // behind for a runner who was standing still.
+  heard:      '@roamer/bg_heard',
+  // The latest stretch in which no fix arrived at all — see noteHeard.
+  gap:        '@roamer/bg_gap',
 };
 // Written by earlier versions; removed along with the rest when a run's state is cleared.
 const LEGACY_KEYS = [
@@ -215,6 +222,55 @@ async function saveState(startTime: string, state: StoredState): Promise<void> {
   await AsyncStorage.setItem(K.state, JSON.stringify(state));
 }
 
+// ── Time in which nothing was recorded ────────────────────────────────────────
+// If Android closes the app in the middle of a run, no fix arrives until the runner opens it
+// again — and the first thing that happens then is that fixes start arriving. So "nothing is
+// arriving right now" cannot be how the screen finds out: by the time it looks, something
+// has. Instead the silence is written down by the fix that ends it.
+export const SILENCE_MS = 120_000;
+const HEARD_SAVE_EVERY_MS = 30_000;
+
+interface Gap { ms: number; endedAt: number } // how long, and when it ended (phone clock)
+let heard: { startTime: string; fixMs: number; savedMs: number } | null = null;
+
+async function noteHeard(
+  startTime: string, state: StoredState, fixMs: number, nowMs: number, paused: boolean, resumedAtMs: number,
+): Promise<void> {
+  if (heard?.startTime !== startTime) {
+    // The first fix of this run that this copy of the app handles: it was restarted mid-run.
+    const raw = await AsyncStorage.getItem(K.heard);
+    const before = Math.max(state.lastFixMs ?? 0, raw ? parseInt(raw) || 0 : 0);
+    heard = { startTime, fixMs: before || fixMs, savedMs: before };
+  }
+  const silentMs = fixMs - heard.fixMs;
+  // A manual pause is not a silence, and neither is whatever happened during one.
+  if (silentMs > SILENCE_MS && !paused && onPhoneClock(state, heard.fixMs) >= resumedAtMs) {
+    const gap: Gap = { ms: silentMs, endedAt: nowMs };
+    await AsyncStorage.setItem(K.gap, JSON.stringify(gap));
+    note('nothing was recorded for a while', { seconds: Math.round(silentMs / 1000) });
+  }
+  if (fixMs > heard.fixMs) heard.fixMs = fixMs;
+  if (fixMs - heard.savedMs >= HEARD_SAVE_EVERY_MS) {
+    heard.savedMs = fixMs;
+    await AsyncStorage.setItem(K.heard, String(fixMs));
+  }
+}
+
+// The runner has been told about the interruption and chose to carry on: the silence up to
+// this moment is settled, whether or not a fix has arrived yet to end it.
+export function acknowledgeInterruption(): Promise<void> {
+  return inOrder(async () => {
+    await AsyncStorage.removeItem(K.gap);
+    const startTime = await AsyncStorage.getItem(K.startTime);
+    if (!startTime) return;
+    const state = await loadState(startTime);
+    const nowOnFixClock = Date.now() - (state.lagMs ?? 0);
+    const fixMs = Math.max(nowOnFixClock, heard?.startTime === startTime ? heard.fixMs : 0);
+    heard = { startTime, fixMs, savedMs: fixMs };
+    await AsyncStorage.setItem(K.heard, String(fixMs));
+  });
+}
+
 export interface FixMeta {
   accuracy?: number | null; // the phone's own error estimate, in metres
   timestamp?: number;       // when the fix was taken (ms since epoch)
@@ -222,6 +278,12 @@ export interface FixMeta {
 }
 
 export function processLocationUpdate(coord: Coordinate, meta: FixMeta = {}): Promise<void> {
+  // Already seen (it came in by the other route, or in a late batch): nothing to do, and not
+  // worth a place in the queue — finishing a run waits for that queue to empty.
+  if (memory && meta.timestamp != null && memory.state.lastFixMs != null
+    && meta.timestamp - memory.state.lastFixMs < MIN_FIX_SPACING_MS) {
+    return Promise.resolve();
+  }
   return inOrder(async () => {
     const results = await AsyncStorage.multiGet([K.startTime, K.isPaused, K.pauseStart, K.areaId, K.resumedAt, K.pausedMs, K.options]);
     const get = (key: string) => results.find(([k]) => k === key)?.[1] ?? null;
@@ -237,8 +299,10 @@ export function processLocationUpdate(coord: Coordinate, meta: FixMeta = {}): Pr
     const state = await loadState(startTime);
     if (state.lastFixMs != null && fix.timeMs - state.lastFixMs < MIN_FIX_SPACING_MS) return;
     if (!noteLag(state, now - fix.timeMs)) return;
+    const paused = get(K.isPaused) === 'true';
+    await noteHeard(startTime, state, fix.timeMs, now, paused, parseInt(get(K.resumedAt) ?? '0') || 0);
 
-    if (get(K.isPaused) === 'true') {
+    if (paused) {
       // Not part of the run — but remembered as seen, so that the same fix turning up again
       // after the run is resumed is not taken for a new one.
       state.lastFixMs = fix.timeMs;
@@ -273,6 +337,7 @@ export function processLocationUpdate(coord: Coordinate, meta: FixMeta = {}): Pr
 TaskManager.defineTask(LOCATION_TASK, async ({ data, error }: TaskManager.TaskManagerTaskBody) => {
   if (error) { console.error('[BG] location task error:', error.message); return; }
   const { locations } = data as { locations: Location.LocationObject[] };
+  await reviveLiveWatchIfQuiet();
   for (const loc of locations) {
     await processLocationUpdate(
       { latitude: loc.coords.latitude, longitude: loc.coords.longitude },
@@ -306,11 +371,42 @@ const MIN_FIX_SPACING_MS = 300;
 // while the app is alive. Each fix then arrives twice; processLocationUpdate keeps the first.
 let liveWatch: Location.LocationSubscription | null = null;
 let liveWatchStarting: Promise<void> | null = null;
+// When the direct line last delivered a fix (phone clock), or was (re)started.
+let liveWatchHeardAt = 0;
+// Set when the run's tracking has been stopped: a delivery from the task that turns up
+// afterwards must not switch the direct line (and with it the GPS) back on.
+let liveWatchStopped = false;
+// Restarts in a row that brought nothing. A few of those and the run is down to the task's
+// one fix a minute — worth knowing about, since on the phone it shows only as a coarse route.
+let revivalsUnanswered = 0;
+
+// The direct line is the only thing following the run second by second, so it is checked on:
+// each time the task's slow stream delivers, if the direct line has been silent for a while,
+// it is set up again. (Silence while the task is still getting fixes means the subscription
+// was lost, not the GPS signal.)
+const LIVE_WATCH_QUIET_MS = 20_000;
+
+async function reviveLiveWatchIfQuiet(): Promise<void> {
+  if (liveWatchStopped || liveWatchStarting || Date.now() - liveWatchHeardAt < LIVE_WATCH_QUIET_MS) return;
+  // Only for a run that is still on (a job left over from an earlier run can be delivered
+  // long after it, even into a freshly opened app).
+  if (!(await AsyncStorage.getItem(K.startTime))) return;
+  if (liveWatchStopped || liveWatchStarting) return;
+  note('direct line was quiet — restarting it', { quietSeconds: liveWatchHeardAt ? Math.round((Date.now() - liveWatchHeardAt) / 1000) : -1 });
+  if (++revivalsUnanswered === 3) report('Direct line stays quiet: the run is down to one fix a minute');
+  liveWatch?.remove();
+  liveWatch = null;
+  startLiveWatch();
+}
 
 export function startLiveWatch(): Promise<void> {
+  liveWatchStopped = false;
   if (liveWatch) return Promise.resolve();
   if (!liveWatchStarting) {
+    liveWatchHeardAt = Date.now();
     liveWatchStarting = Location.watchPositionAsync(WATCH_OPTIONS, (pos) => {
+      liveWatchHeardAt = Date.now();
+      revivalsUnanswered = 0;
       processLocationUpdate(
         { latitude: pos.coords.latitude, longitude: pos.coords.longitude },
         { accuracy: pos.coords.accuracy, timestamp: pos.timestamp, speed: pos.coords.speed },
@@ -324,18 +420,42 @@ export function startLiveWatch(): Promise<void> {
 }
 
 async function stopLiveWatch(): Promise<void> {
+  liveWatchStopped = true;
   if (liveWatchStarting) await liveWatchStarting;
   liveWatch?.remove();
   liveWatch = null;
 }
 
+// ── The location task: there for its notification, not for its fixes ──────────
+// Starting the task is what puts up the "Roamer is tracking your run" notification, and that
+// notification is what lets the app keep receiving location with the screen off. The fixes
+// that follow the run come in over the direct line above.
+//
+// The task's own fixes are asked for only once a minute, and that is deliberate. Android hands
+// them to the app through its job scheduler, and whenever the scheduler holds a job back
+// (the phone is dozing, or the app has used up its job allowance — which, from Android 16 on,
+// applies during a run too) every further fix is added to that one waiting job. At one fix a
+// second the job passed the size Android can deliver (about 500 KB) after 20–40 minutes;
+// Android then could not start it, waited eight seconds for an answer that could not come,
+// and reported the app as not responding — closing it in the middle of the run, or showing
+// "Roamer isn't responding" when the runner came back to finish. One fix a minute stays far
+// under that size for any run (500 KB is about 18 hours' worth).
+export const TASK_FIX_INTERVAL_MS = 60_000;
+// …and no fix at all until the runner is this far from the last one. The interval alone is
+// not enough: if Android restarts the app's process mid-run, expo-location reads the task's
+// options back from disk and loses the interval (it comes back as an Integer where a Long is
+// expected — see LocationOptions in expo-location), falling back to two fixes a second: the
+// very thing the interval is there to prevent. The distance survives that round trip.
+// It is measured as the crow flies from the last fix delivered, so it must stay well under
+// the width of the places people run laps in (a 400 m track is about 175 m across) or the
+// task would never fire there. At 100 m a marathon is some 420 fixes — under 200 KB even if
+// every one of them were held back.
+export const TASK_FIX_DISTANCE_M = 100;
+
 const TRACKING_OPTIONS = {
-  ...WATCH_OPTIONS,
-  // With the app off screen, the task hands its fixes over in ten-second batches instead of
-  // one job per fix. The direct line above is what follows the run live; the task is the
-  // safety net for when the app has been closed, and it does not need to be that eager.
-  deferredUpdatesInterval: 10_000,
-  deferredUpdatesDistance: 0,
+  accuracy: Location.Accuracy.BestForNavigation,
+  timeInterval: TASK_FIX_INTERVAL_MS,
+  distanceInterval: TASK_FIX_DISTANCE_M,
   showsBackgroundLocationIndicator: true,
   foregroundService: {
     notificationTitle: 'Roamer is tracking your run',
@@ -375,8 +495,11 @@ export async function startBackgroundTracking(
       if (decision === 'accept' && areaContext?.polygon) state.inside = isPointInPolygon(first.coord, areaContext.polygon);
       await appendGpsLog({ ...first.coord, timeMs: fix.timeMs, accuracyM: first.accuracyM }, decision);
     }
-    await AsyncStorage.multiRemove([...LEGACY_KEYS, K.pauseStart, K.resumedAt]);
+    const startOnFixClock = now - (state.lagMs ?? 0);
+    heard = { startTime: String(now), fixMs: startOnFixClock, savedMs: startOnFixClock };
+    await AsyncStorage.multiRemove([...LEGACY_KEYS, K.pauseStart, K.resumedAt, K.gap]);
     await AsyncStorage.multiSet([
+      [K.heard,      String(startOnFixClock)],
       [K.areaId,     area?.id ?? ''],
       [K.startTime,  String(now)],
       [K.pausedMs,   '0'],
@@ -445,6 +568,10 @@ export async function ensureTrackingService(): Promise<void> {
   try {
     await Location.startLocationUpdatesAsync(LOCATION_TASK, TRACKING_OPTIONS);
   } catch {}
+  // A new direct line, not whatever is there: if Android restarted the app in the background
+  // mid-run, the task will have set one up while the app had no screen, and a line set up
+  // then exists but is never sent anything.
+  await stopLiveWatch();
   await startLiveWatch();
 }
 
@@ -479,12 +606,18 @@ export interface BgState {
   // Speed over the last few seconds of movement, m/s (null when there is none to show).
   currentSpeedMps: number | null;
   gps: GpsSignal;
+  // Seconds since the last fix of any kind was handled (null before the first one).
+  lastFixAgoS: number | null;
+  // For a screen that is opening onto a run already in progress: how many seconds of it were
+  // not recorded just now — a silence that is still going on, or one that ended within the
+  // last two minutes (the app being reopened is what ends it). 0 when there was none.
+  interruptedForS: number;
 }
 
 // `untilLastFix` measures the run's time up to its last recorded position instead of up to
 // now — used when the tracker stopped on its own some unknown time ago.
 export async function readBgState(options: { untilLastFix?: boolean } = {}): Promise<BgState> {
-  const results = await AsyncStorage.multiGet([K.startTime, K.pausedMs, K.isPaused, K.pauseStart, K.resumedAt, K.options]);
+  const results = await AsyncStorage.multiGet([K.startTime, K.pausedMs, K.isPaused, K.pauseStart, K.resumedAt, K.options, K.heard, K.gap]);
   const get = (key: string) => results.find(([k]) => k === key)?.[1] ?? null;
 
   const startRaw = get(K.startTime);
@@ -523,6 +656,17 @@ export async function readBgState(options: { untilLastFix?: boolean } = {}): Pro
   let gps: GpsSignal = isPaused ? 'good' : gpsSignal(heardAt, state.lastAccuracyM, now);
   if (gps === 'lost' && state.stillFrom != null) gps = 'good';
 
+  const lastFixMs = Math.max(
+    state.lastFixMs ?? 0,
+    heard && heard.startTime === startRaw ? heard.fixMs : 0,
+    parseInt(get(K.heard) ?? '0') || 0,
+  );
+  const lastFixAgoS = startRaw && lastFixMs > 0 ? Math.max(0, Math.round((now - onPhoneClock(state, lastFixMs)) / 1000)) : null;
+  let gap: Gap | null = null;
+  try { gap = get(K.gap) ? JSON.parse(get(K.gap)!) : null; } catch { gap = null; }
+  const stillSilentS = !isPaused && lastFixAgoS != null && lastFixAgoS * 1000 > SILENCE_MS ? lastFixAgoS : 0;
+  const justEndedS = gap && now - gap.endedAt <= SILENCE_MS ? Math.round(gap.ms / 1000) : 0;
+
   return {
     coloredIds: new Set(state.completed),
     // Copies, so the screen never holds on to arrays the tracker keeps changing.
@@ -536,12 +680,15 @@ export async function readBgState(options: { untilLastFix?: boolean } = {}): Pro
     isStill: runOptions.autoPause && !isPaused && state.stillFrom != null,
     currentSpeedMps: isPaused ? null : currentSpeedMps(state, now - (state.lagMs ?? 0)),
     gps,
+    lastFixAgoS,
+    interruptedForS: Math.max(stillSilentS, justEndedS),
   };
 }
 
 export async function clearBgState(): Promise<void> {
   await inOrder(async () => {
     memory = null;
+    heard = null;
     await AsyncStorage.multiRemove([...Object.values(K), ...LEGACY_KEYS]);
   });
 }

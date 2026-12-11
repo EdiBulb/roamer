@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import * as Location from 'expo-location';
 import { Coordinate } from '../types';
@@ -36,7 +36,14 @@ export function useLocation(): UseLocationResult {
   const [approximateOnly, setApproximateOnly] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
-  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  // Whether the next attempt may ask Android for the permission. Asking sends the app to the
+  // background and back for a moment — even when the answer is already known and no prompt
+  // appears — so it is only done when the screen first opens and when the runner taps Retry.
+  // When the app merely comes back to the screen the permission is looked up instead; asking
+  // then would bring the app "back" again, and so on without end.
+  const mayAskRef = useRef(true);
+  const retry = useCallback(() => { mayAskRef.current = true; setAttempt((n) => n + 1); }, []);
+  const lookAgain = useCallback(() => { mayAskRef.current = false; setAttempt((n) => n + 1); }, []);
 
   useEffect(() => {
     // cancelled flag prevents setState calls after the component unmounts
@@ -48,7 +55,9 @@ export function useLocation(): UseLocationResult {
       setLoading(true);
       setError(null);
       try {
-        const permission = await Location.requestForegroundPermissionsAsync();
+        const permission = mayAskRef.current
+          ? await Location.requestForegroundPermissionsAsync()
+          : await Location.getForegroundPermissionsAsync();
         const { status } = permission;
         if (cancelled) return;
         setApproximateOnly(status === 'granted' && permission.android?.accuracy === 'coarse');
@@ -105,10 +114,10 @@ export function useLocation(): UseLocationResult {
   useEffect(() => {
     if (!error && !approximateOnly) return;
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') retry();
+      if (state === 'active') lookAgain();
     });
     return () => sub.remove();
-  }, [error, approximateOnly, retry]);
+  }, [error, approximateOnly, lookAgain]);
 
   return { location, accuracy, clockLagMs, isLive, loading, error, permissionDenied, approximateOnly, retry };
 }
