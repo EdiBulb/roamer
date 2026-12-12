@@ -1,281 +1,204 @@
-export type Locale = 'en' | 'ko';
+export type Locale = "en" | "ko";
+
+interface Release {
+  version: string;
+  sizeMB: number;
+  minAndroid: string;
+}
 
 export const translations = {
   en: {
     nav: {
-      brand: 'Roamer',
-      joinBeta: 'Join Beta',
-      langToggle: 'KO',
+      brand: "Roamer",
+      features: "Features",
+      install: "How to install",
+      faq: "FAQ",
+      download: "Download",
+      langToggle: "한국어",
     },
     hero: {
-      badge: 'Now in Closed Beta',
-      titleLine1: 'How many streets have you',
-      titleHighlight: 'discovered?',
-      subtitle:
-        'Stop running the same routes. Explore new streets, discover hidden corners of your city, and turn every run into an adventure.',
-      ctaPrimary: 'Join the Beta',
-      ctaSecondary: '▶ Watch Demo',
-      note: 'No account required · Runs stay on your device',
-      scrollLabel: 'Explore',
+      badge: "Free · Android",
+      titleLine1: "How many streets have you",
+      titleHighlight: "discovered?",
+      subtitle: "Draw an area on the map and go for a run. The streets you run light up. Paint 80% of them and the area is yours.",
+      download: "Download for Android",
+      meta: (r: Release) => `Version ${r.version} · ${r.sizeMB} MB · Android ${r.minAndroid} or later`,
+      howToInstall: "How to install",
+      demo: "Watch the demo",
+      trust: ["No account needed", "Your runs stay on your phone", "Free, no ads"],
+      iosTitle: "The iPhone version is coming",
+      iosBody: "Roamer is only on Android for now. Leave your email and we'll tell you when it's ready.",
+      iosCta: "Tell me when it's ready",
+      iosAndroidLink: "Have an Android phone? Download here",
+      desktopHint: "On a computer? Open this page on your Android phone to install.",
+      inAppTitle: "Open this page in your browser",
+      inAppBody: "Downloads often don't work inside apps like KakaoTalk and Instagram.",
+      inAppButton: "Open in browser",
     },
-    problem: {
-      label: 'The Problem',
-      heading: 'Running the same route gets boring.',
-      body: [
-        'Most running apps focus on speed, distance, and performance.',
-        'But after a while, many runners find themselves repeating the same streets over and over again.',
-        'The city becomes invisible.',
+    features: {
+      label: "What you can do",
+      heading: "Explore your city, one street at a time.",
+      items: [
+        { title: "Draw your area", body: "Pick a neighbourhood, a park or your whole suburb. Roamer finds every street inside." },
+        { title: "Run and paint", body: "The streets you run light up as you go. It works with your phone in your pocket." },
+        { title: "Conquer it", body: "Paint 80% of the streets to conquer the area. Every run adds to your progress." },
+        { title: "Grow your map", body: "Merge the areas you've conquered and keep exploring." },
       ],
-      conclusion: 'Roamer was built to make running feel exciting again.',
+      extrasLabel: "Also",
+      extras: ["Auto-pause at lights", "Voice update every km", "Badges", "Share cards", "Back up to a file", "km or miles"],
     },
-    howItWorks: {
-      label: 'How It Works',
-      heading: 'Three steps to own your city.',
+    install: {
+      label: "How to install",
+      heading: "Install in about a minute.",
+      intro: "Roamer isn't on the Play Store yet. Android will ask you to confirm a few things. This is normal for apps from a website.",
       steps: [
-        {
-          title: 'Create',
-          description:
-            'Draw your area on the map — pick any neighborhood or district you want to conquer.',
-        },
-        {
-          title: 'Explore',
-          description:
-            'Run the streets inside your area and watch them light up on the map as you go.',
-        },
-        {
-          title: 'Conquer',
-          description:
-            'Color 80% of your streets to plant your flag — then merge areas to grow your territory.',
-        },
+        { title: "Download", body: "Tap Download. If Chrome warns you about the file, tap “Download anyway”." },
+        { title: "Open the file", body: "When the download finishes, tap “Open”. You can also find roamer.apk in your Downloads." },
+        { title: "Allow installing", body: "If Android asks, tap “Settings” and turn on “Allow from this source”. Then go back." },
+        { title: "Install", body: "Tap “Install”. If Play Protect warns you, tap “More details”, then “Install anyway”." },
+        { title: "Allow location", body: "Open Roamer. Allow location “While using the app” and keep Precise on. Roamer needs this to see which streets you run." },
       ],
-      cta: 'Get Early Access',
+      batteryTitle: "Before a long run",
+      batteryBody: "Some phones close apps to save battery, and the recording stops. Go to Settings → Apps → Roamer → Battery and choose “Unrestricted”.",
+      updateTitle: "Updating",
+      updateBody: "Roamer doesn't update by itself yet. Download the new version here and install it. Your runs and areas stay.",
     },
-    whyDifferent: {
-      label: 'Why Roamer',
-      heading: 'A different kind of running app.',
-      traditionalLabel: 'Traditional Running Apps',
-      roamerLabel: 'Roamer',
-      traditional: ['Distance & Pace', 'Performance Metrics', 'Speed Records', 'Competition'],
-      roamer: ['Streets Discovered', 'City Exploration', 'New Adventures', 'Personal Discovery'],
-      privacyTitle: 'Privacy-first by design',
-      privacyDesc:
-        'No social tracking. No unnecessary accounts. Your exploration stays on your device.',
-    },
-    discoveryConcept: {
-      label: 'The Concept',
-      heading: 'Every run uncovers something new.',
-      subtitle:
-        "Set your area, run its streets, and watch your map light up — every road you cover gets permanently colored in.",
-      otherLabel: 'Other apps ask',
-      otherQuestion: 'How fast did you run?',
-      roamerLabel: 'Roamer asks',
-      roamerQuestion: 'How many new streets did you discover today?',
-    },
-    statsShowcase: {
-      subtitle: 'Every run adds to your exploration map',
-      stats: [
-        { label: 'New Streets Discovered', sub: "from today's run" },
-        { label: 'Streets Explored', sub: 'total in your city' },
-        { label: 'Explorer Badge Earned', sub: '25+ streets milestone' },
-        { label: 'Urban Nomad Progress', sub: 'next badge at 100 streets' },
+    faq: {
+      label: "FAQ",
+      heading: "Questions",
+      items: [
+        {
+          q: "Is it safe to install?",
+          a: "Yes. Android warns about every app that isn't from the Play Store. It doesn't mean something is wrong. Roamer only asks for three things: your location while you use it, notifications while a run is recording, and photo saving when you save a share card.",
+        },
+        {
+          q: "Why isn't it on the Play Store?",
+          a: "It will be soon. We're improving Roamer with our first runners before we add it to the store.",
+        },
+        { q: "Is it free?", a: "Yes. It's free, with no ads and no account." },
+        { q: "Is there an iPhone version?", a: "Not yet. Leave your email below and we'll tell you when it's ready." },
+        {
+          q: "Where are my runs stored?",
+          a: "Only on your phone. Roamer has no account and no server. To keep a copy, go to Settings on the Stats tab and tap Back up.",
+        },
+        {
+          q: "Does it work where I live?",
+          a: "Most likely. Roamer gets its streets from OpenStreetMap, which covers almost every place.",
+        },
+        { q: "I found a bug. What should I do?", a: "Tell us what happened and which phone you use." },
       ],
+      contactPrefix: "Email",
     },
-    screenshots: {
-      label: 'The App',
-      heading: 'Built for the streets.',
-      screens: ['Create Your Area', 'Color Your Streets', 'Conquer Your Area', 'Merge Your Area'],
-    },
-    whatsComing: {
-      label: "What's Coming",
-      heading: 'The exploration is just beginning.',
-      subtitle: 'Beta users help shape the future of Roamer.',
-      features: [
-        {
-          title: 'Discovery Heatmap',
-          desc: "Visualize every street you've ever explored across your entire city.",
-        },
-        {
-          title: 'Monthly Discovery Challenges',
-          desc: 'Compete with yourself. Explore a new neighborhood each month.',
-        },
-        {
-          title: 'More Exploration Rewards',
-          desc: 'New badges, milestones, and achievements for dedicated explorers.',
-        },
-        {
-          title: 'Shaped by Beta Users',
-          desc: 'Your feedback directly influences what gets built next.',
-        },
-      ],
-    },
-    founderStory: {
-      label: 'The Story',
-      heading: 'Built by a runner who got tired of running the same streets.',
-      paragraphs: [
-        'I was training and realized I was running the same routes every week.',
-        "I wanted a way to make running feel fresh again — to actually see my city instead of just getting steps in.",
-        'Roamer started with a simple question:',
-        'how many streets have I never explored?',
-        'Today, it\'s becoming a tool to help runners rediscover their cities, one street at a time.',
-      ],
-      credit: '— Harry, founder of Roamer',
-    },
-    waitlist: {
-      badge: 'Closed Beta',
-      heading: 'Become one of the first explorers.',
-      subheading: 'Roamer is currently in closed beta.',
-      body: 'Join the waitlist and help shape the future of exploration-focused running.',
-      namePlaceholder: 'Your name (optional)',
-      emailPlaceholder: 'Your email address',
-      submitting: 'Joining...',
-      submit: 'Join the Beta',
-      error: 'Something went wrong. Please try again.',
-      successTitle: "You're on the list!",
-      successBody:
-        "We'll reach out when your spot is ready. Start planning your first exploration.",
-      note: 'No spam. No account required. Unsubscribe anytime.',
+    notify: {
+      label: "iPhone",
+      heading: "Want Roamer on iPhone?",
+      body: "Leave your email and we'll tell you when it's ready. We won't use it for anything else.",
+      namePlaceholder: "Your name (optional)",
+      emailPlaceholder: "Your email",
+      submit: "Notify me",
+      submitting: "Saving…",
+      successTitle: "Thanks! You're on the list.",
+      successBody: "We'll email you when Roamer is on iPhone.",
+      error: "Something went wrong. Please try again.",
     },
     footer: {
-      tagline: 'Built with curiosity. Run somewhere new.',
+      tagline: "How many streets have you discovered?",
+      privacy: "Privacy",
+      contact: "Contact",
     },
   },
-
   ko: {
     nav: {
-      brand: 'Roamer',
-      joinBeta: 'Join Beta',
-      langToggle: 'EN',
+      brand: "Roamer",
+      features: "기능",
+      install: "설치 방법",
+      faq: "자주 묻는 질문",
+      download: "다운로드",
+      langToggle: "EN",
     },
     hero: {
-      badge: 'Now in Closed Beta',
-      titleLine1: '당신은 얼마나 많은 거리를',
-      titleHighlight: '탐험했나요?',
-      subtitle:
-        '매번 같은 루트만 뛰지 마세요. 새로운 거리를 탐험하고, 도시의 숨겨진 곳을 발견하며, 매 달리기를 모험으로 만드세요.',
-      ctaPrimary: 'Join the Beta',
-      ctaSecondary: '▶ Watch Demo',
-      note: 'No account required · Runs stay on your device',
-      scrollLabel: 'Explore',
+      badge: "무료 · 안드로이드",
+      titleLine1: "지금까지 몇 개의 길을",
+      titleHighlight: "발견했나요?",
+      subtitle: "지도에 영역을 그리고 달려 보세요. 달린 길이 칠해져요. 길의 80%를 칠하면 그 영역은 내 것이 돼요.",
+      download: "안드로이드 앱 다운로드",
+      meta: (r: Release) => `버전 ${r.version} · ${r.sizeMB}MB · 안드로이드 ${r.minAndroid} 이상`,
+      howToInstall: "설치 방법",
+      demo: "데모 영상 보기",
+      trust: ["가입 없음", "기록은 내 폰에만 저장", "무료, 광고 없음"],
+      iosTitle: "아이폰 버전은 준비 중이에요",
+      iosBody: "지금은 안드로이드에서만 쓸 수 있어요. 이메일을 남기면 출시될 때 알려 드려요.",
+      iosCta: "출시 알림 받기",
+      iosAndroidLink: "안드로이드 폰이 있나요? 여기서 받으세요",
+      desktopHint: "컴퓨터로 보고 있나요? 안드로이드 폰에서 이 페이지를 열어 설치하세요.",
+      inAppTitle: "브라우저에서 열어 주세요",
+      inAppBody: "카카오톡, 인스타그램 같은 앱 안에서는 다운로드가 잘 안 돼요.",
+      inAppButton: "브라우저로 열기",
     },
-    problem: {
-      label: 'The Problem',
-      heading: '매번 같은 루트는 지루해집니다.',
-      body: [
-        '대부분의 러닝 앱은 속도, 거리, 퍼포먼스에만 집중합니다.',
-        '하지만 결국 대부분의 러너들은 같은 거리를 반복해서 뛰게 됩니다.',
-        '도시가 눈에 들어오지 않게 됩니다.',
+    features: {
+      label: "이렇게 써요",
+      heading: "내 도시를 한 길씩 탐험하세요.",
+      items: [
+        { title: "영역 그리기", body: "동네, 공원, 우리 구 전체도 좋아요. 그 안의 모든 길을 찾아 줘요." },
+        { title: "달리며 칠하기", body: "달린 길이 바로 칠해져요. 폰을 주머니에 넣어도 기록돼요." },
+        { title: "정복하기", body: "길의 80%를 칠하면 정복이에요. 달릴 때마다 칠한 길이 쌓여요." },
+        { title: "지도 넓히기", body: "정복한 영역을 합치고 계속 탐험하세요." },
       ],
-      conclusion: 'Roamer는 달리기를 다시 설레게 만들기 위해 만들어졌습니다.',
+      extrasLabel: "그 밖에",
+      extras: ["신호 대기 자동 일시정지", "1km마다 음성 안내", "뱃지", "공유 카드", "파일로 백업", "km·마일 선택"],
     },
-    howItWorks: {
-      label: 'How It Works',
-      heading: '세 단계로 도시를 정복하세요.',
+    install: {
+      label: "설치 방법",
+      heading: "1분이면 설치할 수 있어요.",
+      intro: "Roamer는 아직 플레이스토어에 없어요. 그래서 안드로이드가 몇 가지를 확인해요. 웹사이트에서 받는 앱이라면 모두 같아요.",
       steps: [
-        {
-          title: '구역 생성',
-          description:
-            '지도에 구역을 그리세요 — 정복하고 싶은 동네나 지역을 선택하면 됩니다.',
-        },
-        {
-          title: '탐험',
-          description:
-            '구역 안의 거리를 달리면서 지도가 실시간으로 색칠되는 걸 확인하세요.',
-        },
-        {
-          title: '정복',
-          description:
-            '거리의 80%를 색칠하면 깃발을 꽂을 수 있습니다 — 인접 구역을 합쳐 영토를 넓혀가세요.',
-        },
+        { title: "다운로드", body: "다운로드 버튼을 누르세요. 크롬이 경고하면 “무시하고 다운로드”를 누르세요." },
+        { title: "파일 열기", body: "다운로드가 끝나면 “열기”를 누르세요. ‘다운로드’ 폴더에서 roamer.apk를 찾아도 돼요." },
+        { title: "설치 허용", body: "안드로이드가 물으면 “설정”을 누르고 “이 출처 허용”을 켜세요. 그리고 뒤로 가세요." },
+        { title: "설치", body: "“설치”를 누르세요. Play 프로텍트가 경고하면 “세부정보 더보기”, “무시하고 설치” 순서로 누르세요." },
+        { title: "위치 허용", body: "Roamer를 여세요. 위치를 “앱 사용 중에만 허용”으로 하고 “정확한 위치”를 켜세요. 그래야 어느 길을 달렸는지 알 수 있어요." },
       ],
-      cta: 'Get Early Access',
+      batteryTitle: "긴 달리기 전에",
+      batteryBody: "어떤 폰은 배터리를 아끼려고 앱을 닫아요. 그러면 기록이 멈춰요. 설정 → 애플리케이션 → Roamer → 배터리에서 “제한 없음”을 고르세요.",
+      updateTitle: "업데이트",
+      updateBody: "아직 자동 업데이트는 안 돼요. 새 버전을 여기서 받아 설치하세요. 기록과 영역은 그대로 남아요.",
     },
-    whyDifferent: {
-      label: 'Why Roamer',
-      heading: '다른 종류의 러닝 앱.',
-      traditionalLabel: '일반 러닝 앱',
-      roamerLabel: 'Roamer',
-      traditional: ['거리 & 페이스', '퍼포먼스 지표', '속도 기록', '경쟁'],
-      roamer: ['탐험한 거리', '도시 탐험', '새로운 모험', '나만의 발견'],
-      privacyTitle: 'Privacy-first by design',
-      privacyDesc:
-        'No social tracking. No unnecessary accounts. Your exploration stays on your device.',
-    },
-    discoveryConcept: {
-      label: 'The Concept',
-      heading: '달릴 때마다 새로운 것이 보입니다.',
-      subtitle:
-        '구역을 정하고, 그 안의 거리를 달리세요 — 지나간 모든 길이 지도에 영구적으로 색칠됩니다.',
-      otherLabel: '다른 앱들의 질문',
-      otherQuestion: '얼마나 빨리 달렸나요?',
-      roamerLabel: 'Roamer의 질문',
-      roamerQuestion: '오늘 몇 개의 새로운 거리를 발견했나요?',
-    },
-    statsShowcase: {
-      subtitle: '달릴 때마다 탐험 지도가 쌓입니다',
-      stats: [
-        { label: '오늘 발견한 새 거리', sub: '오늘의 달리기' },
-        { label: '탐험한 거리', sub: '도시 누적 총합' },
-        { label: '탐험가 배지 획득', sub: '25개 거리 달성' },
-        { label: '도시 유목민 진행도', sub: '100개 거리 달성 시 다음 배지' },
+    faq: {
+      label: "자주 묻는 질문",
+      heading: "궁금한 점",
+      items: [
+        {
+          q: "설치해도 안전한가요?",
+          a: "네. 플레이스토어 밖의 앱에는 모두 경고가 떠요. 문제가 있다는 뜻은 아니에요. Roamer가 요청하는 권한은 세 가지예요. 앱 사용 중 위치, 기록 중 알림, 공유 카드를 저장할 때 사진 저장이에요.",
+        },
+        { q: "왜 플레이스토어에 없나요?", a: "곧 올라가요. 먼저 첫 사용자들과 함께 다듬고 있어요." },
+        { q: "무료인가요?", a: "네. 무료이고 광고도, 가입도 없어요." },
+        { q: "아이폰 버전이 있나요?", a: "아직 없어요. 아래에 이메일을 남기면 출시될 때 알려 드려요." },
+        {
+          q: "기록은 어디에 저장되나요?",
+          a: "내 폰에만 저장돼요. Roamer에는 계정도 서버도 없어요. 따로 보관하려면 Stats 탭의 설정에서 백업을 누르세요.",
+        },
+        { q: "우리 동네에서도 되나요?", a: "거의 될 거예요. 길 정보는 전 세계를 다루는 오픈스트리트맵에서 가져와요." },
+        { q: "버그를 발견했어요.", a: "어떤 일이 있었는지, 어떤 폰을 쓰는지 알려 주세요." },
       ],
+      contactPrefix: "이메일",
     },
-    screenshots: {
-      label: 'The App',
-      heading: '거리를 위해 만들어졌습니다.',
-      screens: ['구역 설정', '거리 색칠', '구역 정복', '구역 합치기'],
-    },
-    whatsComing: {
-      label: "What's Coming",
-      heading: '탐험은 이제 시작입니다.',
-      subtitle: '베타 유저가 Roamer의 미래를 만듭니다.',
-      features: [
-        {
-          title: '탐험 히트맵',
-          desc: '도시 전체에서 탐험한 모든 거리를 시각화하세요.',
-        },
-        {
-          title: '월간 탐험 챌린지',
-          desc: '자신과 경쟁하세요. 매달 새로운 동네를 탐험하세요.',
-        },
-        {
-          title: '더 많은 탐험 보상',
-          desc: '헌신적인 탐험가를 위한 새로운 배지, 마일스톤, 업적.',
-        },
-        {
-          title: '베타 유저와 함께 만드는',
-          desc: '여러분의 피드백이 다음 개발에 직접 반영됩니다.',
-        },
-      ],
-    },
-    founderStory: {
-      label: 'The Story',
-      heading: '같은 거리를 뛰는 것이 지루해진 러너가 만든 앱.',
-      paragraphs: [
-        '훈련하면서 매주 같은 루트만 뛰고 있다는 것을 깨달았습니다.',
-        '달리기를 다시 설레게 만들 방법이 필요했습니다 — 그냥 걸음 수를 채우는 게 아니라 도시를 실제로 보고 싶었습니다.',
-        'Roamer는 단순한 질문에서 시작되었습니다:',
-        '내가 한 번도 달려본 적 없는 거리는 몇 개나 될까?',
-        '오늘날, Roamer는 러너들이 한 번에 한 거리씩 도시를 재발견하도록 돕는 도구가 되고 있습니다.',
-      ],
-      credit: '— Harry, Roamer 창업자',
-    },
-    waitlist: {
-      badge: 'Closed Beta',
-      heading: '첫 번째 탐험가가 되세요.',
-      subheading: 'Roamer는 현재 클로즈드 베타 진행 중입니다.',
-      body: '웨이트리스트에 참여해 탐험 중심 러닝의 미래를 함께 만들어 가세요.',
-      namePlaceholder: '이름 (선택)',
-      emailPlaceholder: '이메일 주소',
-      submitting: 'Joining...',
-      submit: 'Join the Beta',
-      error: '오류가 발생했습니다. 다시 시도해 주세요.',
-      successTitle: '등록 완료!',
-      successBody:
-        '자리가 준비되면 연락드리겠습니다. 첫 번째 탐험을 계획해 보세요.',
-      note: '스팸 없음. 계정 불필요. 언제든지 구독 취소 가능.',
+    notify: {
+      label: "iPhone",
+      heading: "아이폰에서도 쓰고 싶나요?",
+      body: "이메일을 남기면 출시될 때 알려 드려요. 다른 용도로는 쓰지 않아요.",
+      namePlaceholder: "이름 (선택)",
+      emailPlaceholder: "이메일",
+      submit: "알림 받기",
+      submitting: "저장 중…",
+      successTitle: "고마워요! 신청됐어요.",
+      successBody: "아이폰 버전이 나오면 이메일로 알려 드릴게요.",
+      error: "문제가 생겼어요. 다시 시도해 주세요.",
     },
     footer: {
-      tagline: 'Built with curiosity. Run somewhere new.',
+      tagline: "지금까지 몇 개의 길을 발견했나요?",
+      privacy: "개인정보 처리방침",
+      contact: "문의",
     },
   },
-} as const;
+};

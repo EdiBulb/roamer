@@ -18,6 +18,7 @@
     "check:job": "node scripts/check-job-payload.mjs",
     "sim:route": "node scripts/sim-route.mjs",
     "pull:gpslogs": "node scripts/pull-gps-logs.mjs",
+    "release:apk": "node scripts/release-apk.mjs",
     "replay:gpslogs": "jest __tests__/sim/replayGpsLogs.test.ts",
     "test:sim": "jest __tests__/sim/gpsAccuracy.test.ts"
   },

@@ -84,6 +84,7 @@ npx eas-cli build --platform android --profile preview --non-interactive       #
 - Expo 계정: gnsqud24, EAS 프로젝트: `@gnsqud24/roamer`, 패키지: `com.roamer.app`
 - 환경 변수(Mapbox 토큰, Sentry DSN)는 EAS의 **preview 환경에만** 등록돼 있다. production 빌드 전에 production에도 등록해야 한다. development 빌드는 로컬 `.env`를 쓴다.
 - Windows 경로 제한(260자) 문제로 로컬 빌드 불가 → EAS 빌드만 사용
+- **다운로드 사이트에 올리기**: preview 빌드가 끝나면 `npm run release:apk` (먼저 `-- --dry-run`으로 확인). EAS의 APK를 GitHub 릴리스 `roamer.apk`로 올리고 `landing-page/src/lib/release.ts`의 버전·크기·날짜를 고친다 → 그 파일을 커밋·푸시하면 Vercel이 사이트를 다시 배포한다. 사이트의 다운로드 링크(`releases/latest/download/roamer.apk`)는 항상 최신 릴리스를 가리킨다. **빌드 번호가 올라가야 한다**: 같은 번호로는 릴리스를 만들지 않는다(이미 설치한 폰이 업데이트로 보지 않음)
 
 ## 핵심 아키텍처 결정사항
 - **정복 기준**: Area 도로 길이의 80% 이상 색칠 (`utils/stats.ts`의 `isConquered`)

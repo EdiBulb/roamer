@@ -1,34 +1,26 @@
 "use client";
 
 import { LocaleProvider } from "@/context/LocaleContext";
+import { Nav } from "./Nav";
 import { Hero } from "./Hero";
-import { Problem } from "./Problem";
-import { DiscoveryConcept } from "./DiscoveryConcept";
-import { StatsShowcase } from "./StatsShowcase";
-import { HowItWorks } from "./HowItWorks";
-import { Screenshots } from "./Screenshots";
-import { WhyDifferent } from "./WhyDifferent";
-import { FounderStory } from "./FounderStory";
-import { WhatsComing } from "./WhatsComing";
-import { Waitlist } from "./Waitlist";
+import { Features } from "./Features";
+import { InstallGuide } from "./InstallGuide";
+import { Faq } from "./Faq";
+import { Notify } from "./Notify";
 import { Footer } from "./Footer";
 
 export function ClientWrapper() {
   return (
     <LocaleProvider>
+      <Nav />
       <main>
         <Hero />
-        <Problem />
-        <DiscoveryConcept />
-        <StatsShowcase />
-        <HowItWorks />
-        <Screenshots />
-        <WhyDifferent />
-        <FounderStory />
-        <WhatsComing />
-        <Waitlist />
-        <Footer />
+        <Features />
+        <InstallGuide />
+        <Faq />
+        <Notify />
       </main>
+      <Footer />
     </LocaleProvider>
   );
 }
